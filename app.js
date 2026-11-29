@@ -295,14 +295,15 @@ function actRow(a, it) {
   </div></div></div>`;
 }
 // The weekly gauge: one segment for each thing you want to finish from Now this week.
-function gauge(done, goal) {
+// A segmented arc: n of max, with a label under the number. full turns it green.
+function gauge(done, goal, label = "DONE THIS WEEK", full = done >= goal, fullLabel = "GOAL HIT THIS WEEK") {
   const R = 100, cx = 120, cy = 122, pt = t => `${(cx + R * Math.cos(t)).toFixed(2)} ${(cy - R * Math.sin(t)).toFixed(2)}`, arc = (a, b) => `M${pt(a)} A${R} ${R} 0 0 1 ${pt(b)}`;
-  const hit = done >= goal, segs = goal <= 6 ? goal : 1, gap = segs > 1 ? .3 : 0, len = (Math.PI - gap * (segs - 1)) / segs;
+  const hit = full, segs = goal <= 6 ? goal : 1, gap = segs > 1 ? .3 : 0, len = (Math.PI - gap * (segs - 1)) / segs;
   let track = "", fill = "";
   if (segs > 1) for (let k = 0; k < segs; k++) { const a = Math.PI - k * (len + gap), d = arc(a, a - len); track += `<path d="${d}" class="g-tr"/>`; if (k < done) fill += `<path d="${d}" class="g-on" style="animation-delay:${k * 140}ms"/>` }
   else { const d = arc(Math.PI, 0), L = Math.PI * R, f = Math.min(1, done / goal); track = `<path d="${d}" class="g-tr"/>`; if (f > 0) fill = `<path d="${d}" class="g-on" stroke-dasharray="${L.toFixed(1)}" stroke-dashoffset="${(L * (1 - f)).toFixed(1)}"/>` }
-  return `<div class="gauge${hit ? " hit" : ""}" role="img" aria-label="${done} of ${goal} finished from Now this week"><svg viewBox="0 0 240 132"><defs><linearGradient id="gg" x1="0" x2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient><linearGradient id="gh" x1="0" x2="1"><stop offset="0" stop-color="#4ade80"/><stop offset="1" stop-color="#16a34a"/></linearGradient></defs>${track}${fill}</svg>
-  <div class="n"><b>${done}<span>/${goal}</span></b><small>${hit ? "GOAL HIT THIS WEEK" : "DONE THIS WEEK"}</small></div></div>`;
+  return `<div class="gauge${hit ? " hit" : ""}" role="img" aria-label="${done} of ${goal} ${label.toLowerCase()}"><svg viewBox="0 0 240 132"><defs><linearGradient id="gg" x1="0" x2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient><linearGradient id="gh" x1="0" x2="1"><stop offset="0" stop-color="#4ade80"/><stop offset="1" stop-color="#16a34a"/></linearGradient></defs>${track}${fill}</svg>
+  <div class="n"><b>${done}<span>/${goal}</span></b><small>${hit ? fullLabel : label}</small></div></div>`;
 }
 
 /* ---------- views ---------- */
@@ -347,14 +348,14 @@ const nrow = (x, btn, lead = "", attrs = "") => {
 const nextRow = it => nrow(it, `<div class="nrow-b"><button class="ib" data-act="pull" data-id="${it.id}" aria-label="Move into Now" title="Move into Now">⚡</button><button class="ib" data-act="tolib" data-id="${it.id}" aria-label="Back to the library" title="Back to the library">✕</button></div>`,
   `<button class="grip ngrip" data-act="nudge" data-id="${it.id}" aria-label="Drag, or use the arrow keys, to change the order" title="Drag to reorder"><i></i><i></i><i></i></button>`, ` data-sid="${it.id}"`);
 function vNow() {
-  const nw = nowItems(), nx = nextItems(), g = goal(), wd = weekDone(), st = streak(), bk = banked().length, ib = inbox(), du = dueCards();
+  const nw = nowItems(), nx = nextItems(), st = streak(), bk = banked().length, ib = inbox(), du = dueCards();
   const h = new Date().getHours(), hi = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const pool = [...nx, ...candidates()];
   const recent = live().filter(i => !i.lane).slice(0, 4);
   return `<h1>${hi}.<br>${nw.length ? `<em>${["", "One thing", "Two things", "Three things"][Math.min(3, nw.length)]}</em> in Now.` : `Now is <em>clear</em>.`}</h1>
   <p class="mute" style="margin-top:8px">${nw.length ? "Finish one to earn a done: one trip to Instagram." : finished().length ? "You cleared it. Pick what's next." : "Pick up to three things you'll actually do. Everything else can wait."}</p>
-  <div class="sec gwrap">${gauge(wd, g)}
-    <div class="chips gchips"><button class="chip${bk ? " g" : ""}" data-act="bank">🎟️ ${bk}/${CAP} dones${bk ? " · use one" : ""}</button>
+  <div class="sec gwrap"><button class="gauge-btn" data-act="bank" aria-label="${bk} of ${CAP} dones in the bank. Open the bank">${gauge(bk, CAP, "DONES IN THE BANK", bk >= CAP, "BANK FULL")}</button>
+    <div class="chips gchips"><button class="chip${bk ? " g" : ""}" data-act="${bk ? "spend" : "bank"}">🎟️ ${bk ? "Use a done" : "Finish one to earn a done"}</button>
       <span class="chip">🔥 ${st ? `${st}-week streak` : "No streak yet"}</span>
       <button class="chip" data-act="bank">📊 ${spentIn() ? `${spentIn()} used this week` : "Your stats"}</button></div></div>
   <div class="sec"><div class="hd"><h2>Now<span class="cnt">${nw.length}/3</span></h2><button class="small mute" data-act="rules">How it works</button></div>
@@ -611,7 +612,7 @@ function weeksChart() {
     <figcaption class="tiny">Bars: things finished from Now each week. 🎟️ dones you used that week.</figcaption></figure>`;
 }
 /* ---------- dones: the bank, and the game around it ---------- */
-const tickets = n => `<div class="tks" role="img" aria-label="${n} of ${CAP} dones in the bank">${[...Array(CAP)].map((_, k) => `<span class="tk${k < n ? " on" : ""}" aria-hidden="true">${k < n ? "🎟️" : ""}</span>`).join("")}</div>`;
+const tickets = n => `<div class="bk-tks" role="img" aria-label="${n} of ${CAP} dones in the bank">${[...Array(CAP)].map((_, k) => `<span class="bk-tk${k < n ? " on" : ""}" aria-hidden="true">${k < n ? "🎟️" : ""}</span>`).join("")}</div>`;
 const LEVELS = [[0, "Scroller"], [3, "Starter"], [10, "Doer"], [25, "Finisher"], [50, "Machine"], [100, "GSD Legend"]];
 const gap = ms => ms < 864e5 ? `${Math.max(0, Math.floor(ms / 36e5))}h` : `${Math.floor(ms / 864e5)}d`;
 function doneStats() {
@@ -633,7 +634,7 @@ function bankChart() {
   const bar = (x, v, cls) => { const h = v ? Math.max(5, v / max * H) : 2; return `<rect x="${x}" y="${base - h}" width="${bw}" height="${h}" rx="${v ? 5 : 1}" class="${v ? cls : "wk-bar"}"/>${v ? `<text x="${x + bw / 2}" y="${base - h - 5}" class="wk-v">${v}</text>` : ""}` };
   return `<figure class="wk"><svg viewBox="-4 0 ${w + 8} ${base + 22}" role="img" aria-label="Dones earned and used per week, oldest first: ${data.map(x => `${x.e} earned, ${x.u} used`).join("; ")}.">
     ${data.map((x, k) => { const xx = k * (2 * bw + 3 + gw); return bar(xx, x.e, "wk-hit") + bar(xx + bw + 3, x.u, "wk-bar on") + `<text x="${xx + bw + 1.5}" y="${base + 16}" class="wk-l">${x.off ? x.d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "This wk"}</text>` }).join("")}</svg>
-    <figcaption class="tiny"><span class="lg lg-e"></span> earned <span class="lg lg-u"></span> used, per week</figcaption></figure>`;
+    <figcaption class="tiny"><span class="bk-key bk-key-e"></span> earned <span class="bk-key bk-key-u"></span> used, per week</figcaption></figure>`;
 }
 function bankSheet(s) {
   const bk = banked().length, st = doneStats(), wk = { e: earnedIn(), u: spentIn() };
