@@ -67,7 +67,7 @@ const RES_LABEL = { article: "Read it", paper: "Read the paper", book: "See the 
 const PRICE = { "gpt-6-luna": [.1, .5], "gpt-6.1-terra": [1, 5], "gpt-6.1-sol": [2, 10], "gpt-6-astra": [10, 50], "text-embedding-3-small": [.02, 0] };
 const BUDGET = 5;
 const LADDER = [1, 3, 7, 14, 30, 60, 120];
-const ITEM_COLS = "id,url,canonical_url,source,kind,title,author,thumb_path,start_seconds,summary,insight,takeaways,quotes,entities,area,tags,note,status,stage,error_code,quality,resaved_count,remember,last_surfaced_at,opened_count,created_at,diag,resources,enrich_state,lane,slot,lane_at,next_pos,plan_action_id,done_at,done_count,rating,done_note,folder_id,area_locked,deep_read,supadata_credits,duration_seconds,study,position";
+const ITEM_COLS = "id,url,canonical_url,source,kind,title,author,thumb_path,start_seconds,summary,insight,takeaways,quotes,entities,area,tags,note,status,stage,error_code,quality,resaved_count,remember,last_surfaced_at,opened_count,created_at,diag,resources,enrich_state,lane,slot,lane_at,next_pos,plan_action_id,done_at,done_count,rating,done_note,folder_id,area_locked,deep_read,supadata_credits,duration_seconds,study,position,research,thumb_locked";
 const ERR = {
   private_or_missing: "This post is private or was removed. GSD can only read public links.",
   unreadable: "GSD couldn't read this page. You can still add your own note.",
@@ -711,6 +711,18 @@ function vProfile() {
 }
 
 /* ---------- sheets ---------- */
+// What GSD will do with what's in the composer, and the one switch that matters for it.
+function saveOpts(s) {
+  const v = (s.val || "").trim(), link = /https?:\/\/\S/i.test(v), words = link ? v.replace(/https?:\/\/\S+/i, "").trim() : v;
+  if (link) return `<p class="tiny sv-hint">🔗 A link: GSD reads it and looks up what it mentions.${words ? " Your other words go in the note." : ""}${s.img ? " The picture becomes its cover." : ""}</p>
+    <button class="chip ${s.full && !fullBlocked() ? "on" : ""}" style="margin-top:10px" data-act="savefull" aria-pressed="${!!s.full && !fullBlocked()}" ${fullBlocked() ? "disabled" : ""}>${s.full && !fullBlocked() ? "✓ " : ""}🎧 Read it fully</button>
+    <p class="tiny" style="margin-top:6px">${fullBlocked() ? `Only ${crWord(crLeft())} left, kept for quick reads until Supadata renews.` : s.full ? "Also watches clips up to 3 minutes and transcribes speech that has no subtitles: about 7 transcript credits for a reel under a minute, 12 up to two." : "Off: a quick read from the caption and existing subtitles, 1–2 transcript credits. You can read it fully later."}${crLeft() != null && !fullBlocked() ? ` ${crLeft()} left.` : ""}</p>`;
+  if (!v && !s.img) return `<p class="tiny sv-hint">Anything works: a link, a name, a half-formed idea, a screenshot.</p>`;
+  const what = v && s.img ? "your words and the picture" : s.img ? "the picture" : "your words";
+  return `<p class="tiny sv-hint">✨ GSD turns ${what} into a card: a title, a summary and things to do.</p>
+    <button class="chip ${s.research !== false ? "on" : ""}" style="margin-top:10px" data-act="saveresearch" aria-pressed="${s.research !== false}">${s.research !== false ? "✓ " : ""}🔎 Look it up on the web</button>
+    <p class="tiny" style="margin-top:6px">${s.research !== false ? "Finds the real name, the facts and the links for what you mean. About a cent of OpenAI." : "Off: the card is made only from what you wrote."}</p>`;
+}
 function pickList() {
   const s = S.sheet, q = (s.q || "").toLowerCase().trim(), nx = s.lane === "now" ? nextItems() : [];
   const pool = q ? live().filter(i => !i.lane && i.stage === "ready" && [i.title, i.summary, i.kind, shelfOf(i).name, ...(i.tags || [])].join(" ").toLowerCase().includes(q)).slice(0, 20) : candidates().slice(0, 8);
@@ -723,17 +735,31 @@ function sheetHtml() {
   if (s.type === "item") return itemView(item(s.id));
   let b = "";
   if (s.type === "save") { const free = 3 - nowItems().length, lane = s.lane || "library";
-    b = `<h2>Save <em>anything</em></h2><p class="small mute" style="margin-top:4px">Paste a link, or write a note, an idea or something to do.</p>
-    <label class="l" for="sv">Link or text</label><textarea class="field" id="sv" placeholder="https://www.instagram.com/reel/…">${esc(s.val || "")}</textarea>
+    b = `<h2>Save <em>anything</em></h2><p class="small mute" style="margin-top:4px">A link, your own words, a picture, or all three. GSD makes it a card.</p>
+    <div class="sv-box" id="svbox">
+      <textarea class="sv-in" id="sv" aria-label="Link or your own words" placeholder="Paste a link, or say it in your own words: “Atomic Habits”, “the ramen place in Nørrebro Mads mentioned”, “learn to sharpen a knife”…">${esc(s.val || "")}</textarea>
+      ${s.img ? `<div class="sv-img"><img src="data:image/jpeg;base64,${s.img}" alt="The picture you're saving"><button class="sv-x" data-act="svimgx" aria-label="Remove the picture">✕</button></div>` : ""}
+      <div class="sv-tools"><label class="chip sm" style="cursor:pointer">🖼️ ${s.img ? "Change picture" : "Add picture"}<input type="file" id="img" accept="image/*" hidden></label><span class="tiny">or paste one (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘V" : "Ctrl+V"}), or drop it here</span></div></div>
+    <div id="svopts">${saveOpts(s)}</div>
     <label class="l" for="sn">Why are you saving it? (optional)</label><input class="field" id="sn" placeholder="e.g. try this at the weekend" value="${esc(s.note || "")}">
     <label class="l" for="sf">Folder</label><select class="field" id="sf"><option value="">✨ Let GSD pick</option>${S.folders.map(f => `<option value="${f.id}" ${s.folder === f.id ? "selected" : ""}>${esc(fLabel(f))}</option>`).join("")}</select>
-    <button class="chip ${s.full && !fullBlocked() ? "on" : ""}" style="margin-top:12px" data-act="savefull" aria-pressed="${!!s.full && !fullBlocked()}" ${fullBlocked() ? "disabled" : ""}>${s.full && !fullBlocked() ? "✓ " : ""}🎧 Read it fully</button>
-    <p class="tiny" style="margin-top:6px">${fullBlocked() ? `Only ${crWord(crLeft())} left, kept for quick reads until Supadata renews.` : s.full ? "Also watches clips up to 3 minutes and transcribes speech that has no subtitles: about 7 transcript credits for a reel under a minute, 12 up to two." : "Off: a quick read from the caption and existing subtitles, 1–2 transcript credits. You can read it fully later."}${crLeft() != null && !fullBlocked() ? ` ${crLeft()} left.` : ""}</p>
     <label class="l">Where does it go?</label>
     <div class="seg" role="radiogroup" aria-label="Where it goes">${[["now", `⚡ Now${free ? ` · ${free} free` : " · full"}`], ["next", "⏭ Up next"], ["library", "📚 Library"]].map(([k, n]) => `<button role="radio" aria-checked="${lane === k}" class="${lane === k ? "on" : ""}" data-act="savelane" data-id="${k}">${n}</button>`).join("")}</div>
     <p class="tiny" style="margin-top:8px">${lane === "now" ? (free ? "It becomes one of your three. Finishing it earns a done." : "Now is full, so it goes first in Up next. Swap it in when a slot frees up.") : lane === "next" ? "It waits in line for a free slot." : "It goes in its folder. Pull it into Now whenever you're ready."}</p>
-    <div class="row" style="margin-top:16px"><button class="btn" data-act="dosave" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="spin"></span> Saving' : "Save"}</button>
-    <label class="btn ghost" style="cursor:pointer">🖼️ Add image<input type="file" id="img" accept="image/*" hidden></label><button class="btn ghost" data-act="close">Cancel</button></div>` }
+    <div class="row" style="margin-top:16px"><button class="btn" data-act="dosave" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="spin"></span> Saving' : "Save"}</button><button class="btn ghost" data-act="close">Cancel</button></div>` }
+  if (s.type === "edit") { const it = item(s.id);
+    if (!it) b = `<h2>That save is gone.</h2>`;
+    else { const cur = s.rm ? "" : s.img ? `data:image/jpeg;base64,${s.img}` : thumbUrl(it);
+      b = `<h2>Edit <em>save</em></h2>
+      <label class="l" for="et">Title</label><input class="field" id="et" maxlength="200" value="${esc(s.title ?? it.title ?? "")}">
+      <label class="l" for="es">Summary</label><textarea class="field" id="es" rows="4" placeholder="What it is, in a few sentences">${esc(s.summary ?? it.summary ?? "")}</textarea>
+      <label class="l">Picture</label>
+      <div class="ed-pic${cur ? "" : " none"}" id="edpic">${cur ? `<img src="${esc(cur)}" alt="${esc(it.title || "")}">` : `<span class="big" aria-hidden="true">${KIND[it.kind] || "✨"}</span><span class="tiny">No picture. Paste or drop one here.</span>`}</div>
+      <div class="row" style="margin-top:10px"><label class="chip" style="cursor:pointer">🖼️ ${cur ? "Replace" : "Add picture"}<input type="file" id="eimg" accept="image/*" hidden></label>
+        ${navigator.clipboard?.read ? `<button class="chip" data-act="edpaste">📋 Paste</button>` : ""}
+        ${cur ? `<button class="chip" data-act="copyimg" data-id="${it.id}">⧉ Copy picture</button><button class="chip" data-act="edrm">🗑️ Remove</button>` : ""}</div>
+      ${s.img || s.rm ? `<p class="tiny" style="margin-top:6px">${s.rm ? "The picture goes when you save." : "New picture: saved when you tap Save."} It stays when GSD re-reads the save.</p>` : ""}
+      <div class="row" style="margin-top:18px"><button class="btn" data-act="edsave" data-id="${it.id}" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="spin"></span> Saving' : "Save"}</button><button class="btn ghost" data-act="fback">Cancel</button></div>` } }
   if (s.type === "triage") { const it = inbox()[0], free = 3 - nowItems().length;
     b = it ? `<div class="tiny">${inbox().length} to sort</div>${thumb(it, "thumb hero")}<h2>${esc(it.title)}</h2><p class="mute" style="margin-top:8px">${esc(it.insight || it.summary || "")}</p>
       <div class="tri"><button class="btn" data-act="tlane" data-id="${it.id}|now">⚡ Now${free ? "" : " (swap)"}</button><button class="btn ghost" data-act="tlane" data-id="${it.id}|next">⏭ Up next</button>
@@ -935,6 +961,8 @@ function creditsCard() {
 function ivMenu(it) {
   const u = safeUrl(it.url);
   return `<div class="iv-catch" data-act="menuclose"></div><div class="iv-menu lg" role="menu">
+    ${pending(it) ? "" : `<button role="menuitem" data-act="edit" data-id="${it.id}"><span aria-hidden="true">✏️</span>Edit title, summary, picture</button>`}
+    ${thumbUrl(it) ? `<button role="menuitem" data-act="copyimg" data-id="${it.id}"><span aria-hidden="true">⧉</span>Copy picture</button>` : ""}
     ${u ? `<a role="menuitem" href="${esc(u)}" target="_blank" rel="noopener noreferrer" data-act="menuclose"><span aria-hidden="true">↗</span>Open original</a>
       <button role="menuitem" data-act="copy" data-id="${esc(u)}"><span aria-hidden="true">🔗</span>Copy link</button>` : ""}
     ${S.cards.some(c => c.item_id === it.id) ? `<button role="menuitem" data-act="remember" data-id="${it.id}"><span aria-hidden="true">🧠</span>${it.remember ? "Stop remembering" : "Help me remember"}</button>` : ""}
@@ -1439,6 +1467,25 @@ function poll() {
     poll();
   }, 4000);
 }
+// The composer and the edit sheet redraw whole; these keep what was typed.
+function keepSave() { const s = S.sheet; if (s?.type !== "save") return; for (const [k, id] of [["val", "sv"], ["note", "sn"], ["folder", "sf"]]) { const el = document.getElementById(id); if (el) s[k] = el.value } }
+function keepEdit() { const s = S.sheet; if (s?.type !== "edit") return; const t = $("#et"), m = $("#es"); if (t) s.title = t.value; if (m) s.summary = m.value }
+// A picture from a file, the clipboard or a drop: shrunk to a JPEG and staged on the open sheet.
+async function stageImage(file) {
+  const s = S.sheet; if (!s || !["save", "edit"].includes(s.type)) return;
+  try { const b64 = await fileToJpeg(file); keepSave(); keepEdit(); s.img = b64; s.rm = false; renderSheet(); toast("🖼️ Picture added") }
+  catch { toast("Couldn't read that picture") }
+}
+const imageIn = dt => [...(dt?.items || [])].filter(x => x.kind === "file" && x.type.startsWith("image/")).map(x => x.getAsFile()).find(Boolean) || [...(dt?.files || [])].find(f => f.type.startsWith("image/"));
+// Paste a picture: into the composer or the edit sheet, or onto an open save (which opens its edit sheet with it).
+document.addEventListener("paste", e => {
+  const f = imageIn(e.clipboardData), t = S.sheet?.type; if (!f || !t) return;
+  if (t === "save" || t === "edit") { e.preventDefault(); stageImage(f) }
+  else if (t === "item" && !S.sheet.act && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName) && item(S.sheet.id)) { e.preventDefault(); H.edit(S.sheet.id); stageImage(f) }
+});
+document.addEventListener("dragover", e => { if (["save", "edit"].includes(S.sheet?.type) && [...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); $("#svbox, #edpic")?.classList.add("drop") } });
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) $(".drop")?.classList.remove("drop") });
+document.addEventListener("drop", e => { const f = imageIn(e.dataTransfer); if (!["save", "edit"].includes(S.sheet?.type)) return; e.preventDefault(); $(".drop")?.classList.remove("drop"); if (f) stageImage(f) });
 function fileToJpeg(file) {
   return new Promise((res, rej) => { const img = new Image(), u = URL.createObjectURL(file);
     img.onload = () => { const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
@@ -1452,8 +1499,39 @@ function curSubj() { const s = S.sheet, it = s?.type === "item" && item(s.id); i
 const H = {
   tab(id) { S.tab = id; S.sheet = null; S.folder = ""; refresh(); scrollTo(0, 0) },
   save(id) { openSheet({ type: "save", lane: ["now", "next"].includes(id) ? id : "library", full: !!S.profile.full_read }); setTimeout(() => $("#sv")?.focus(), 50) },
-  savelane(k) { const s = S.sheet; s.val = $("#sv").value; s.note = $("#sn").value; s.folder = $("#sf").value; s.lane = k; renderSheet() },
-  savefull() { const s = S.sheet; s.val = $("#sv").value; s.note = $("#sn").value; s.folder = $("#sf").value; s.full = !s.full; renderSheet() },
+  savelane(k) { keepSave(); S.sheet.lane = k; renderSheet() },
+  savefull() { keepSave(); S.sheet.full = !S.sheet.full; renderSheet() },
+  saveresearch() { keepSave(); S.sheet.research = S.sheet.research === false; renderSheet() },
+  svimgx() { keepSave(); S.sheet.img = ""; renderSheet() },
+  /* ---- editing a save ---- */
+  edit(id) { openSheet({ type: "edit", id, back: S.sheet?.type === "item" ? { ...S.sheet, menu: false } : null }) },
+  edrm() { keepEdit(); Object.assign(S.sheet, { img: "", rm: true }); renderSheet() },
+  async edpaste() {
+    try { for (const ci of await navigator.clipboard.read()) { const t = ci.types.find(x => x.startsWith("image/")); if (t) return stageImage(await ci.getType(t)) } toast("No picture on the clipboard") }
+    catch { toast("Couldn't read the clipboard. Try Ctrl+V / ⌘V instead.") }
+  },
+  async copyimg(id) {
+    const s = S.sheet, src = s?.type === "edit" && s.img ? `data:image/jpeg;base64,${s.img}` : thumbUrl(item(id));
+    if (!src) return;
+    // Safari wants the clipboard write started inside the tap, with the image still on its way.
+    const png = fetch(src).then(r => r.blob()).then(b => createImageBitmap(b)).then(bm => { const c = document.createElement("canvas"); c.width = bm.width; c.height = bm.height; c.getContext("2d").drawImage(bm, 0, 0);
+      return new Promise((res, rej) => c.toBlob(x => x ? res(x) : rej(), "image/png")) });
+    try { await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]); toast("⧉ Picture copied"); if (S.sheet?.menu) { S.sheet.menu = false; renderSheet() } }
+    catch { toast("Couldn't copy the picture") }
+  },
+  async edsave(id) {
+    const s = S.sheet, it = item(id); if (!it) return;
+    const title = $("#et").value.trim(), summary = $("#es").value.trim(), patch = {};
+    if (title && title !== it.title) Object.assign(patch, { title, title_edited: true });
+    if (summary !== (it.summary || "")) patch.summary = summary;
+    S.busy = true; keepEdit(); renderSheet();
+    try {
+      if (Object.keys(patch).length) await api.upd("items", id, patch);
+      if (s.img || s.rm) { const r = await api.fn("picture", s.img ? { item_id: id, image_base64: s.img } : { item_id: id, remove: true });
+        if (!r || r.error) throw new Error(r?.error || "no connection"); Object.assign(it, { thumb_path: r.thumb_path, thumb_locked: true }) }
+      S.busy = false; S.sheet = s.back || { type: "item", id }; refresh(); toast("✓ Saved");
+    } catch { S.busy = false; renderSheet(); toast("Couldn't save that") }
+  },
   close() {
     const iv = $(".iv");
     if (iv && !iv.classList.contains("out") && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -1499,7 +1577,12 @@ const H = {
   async movenew() { const n = $("#mnew")?.value.trim(); if (!n) return $("#mnew")?.focus(); const f = await api.addFolder(n); if (f) H.moveto(f.id) },
   reload() { location.reload() },
   undo() { const u = toast.undo; $("#toast").innerHTML = ""; toast.undo = null; if (u) u() },
-  dosave() { const v = $("#sv").value.trim(); if (v) saveThing({ text: v, note: $("#sn").value.trim(), folder: $("#sf").value, lane: S.sheet.lane || "library", full: !!S.sheet.full && !fullBlocked() }) },
+  dosave() {
+    keepSave(); const s = S.sheet, v = (s.val || "").trim(), link = /https?:\/\/\S/i.test(v);
+    if (!v && !s.img) { toast("Paste a link, write something, or add a picture"); $("#sv")?.focus(); return }
+    saveThing({ text: v, note: (s.note || "").trim(), folder: s.folder || "", lane: s.lane || "library", ...(s.img ? { image_base64: s.img } : {}),
+      ...(link ? { full: !!s.full && !fullBlocked() } : { research: s.research !== false }) });
+  },
   async open(id) {
     const it = item(id); if (!it) return;
     openSheet({ type: "item", id });
@@ -1827,12 +1910,13 @@ document.addEventListener("submit", async e => {
 });
 document.addEventListener("input", e => {
   if ((e.target.id === "hlt" || e.target.id === "hla") && S.sheet?.type === "item") { const d = S.sheet.draft ||= { kind: "insight" }; if (e.target.id === "hlt") d.text = e.target.value; else d.at = e.target.value }
+  if (e.target.id === "sv" && S.sheet?.type === "save") { S.sheet.val = e.target.value; const o = $("#svopts"); if (o) o.innerHTML = saveOpts(S.sheet) }
   if (e.target.id === "q") { S.q = e.target.value; $("#libgrid").innerHTML = libList(); gfMount() }
   if (e.target.id === "pq" && S.sheet?.type === "pick") { S.sheet.q = e.target.value; $("#picklist").innerHTML = pickList() }
 });
 document.addEventListener("change", async e => {
   const t = e.target;
-  if (t.id === "img" && t.files[0]) { try { const b64 = await fileToJpeg(t.files[0]); saveThing({ image_base64: b64, note: $("#sn")?.value.trim() || "", folder: $("#sf")?.value || "", lane: S.sheet?.lane || "library" }) } catch { toast("Couldn't read that image") } }
+  if ((t.id === "img" || t.id === "eimg") && t.files[0]) stageImage(t.files[0]);
   if (t.dataset.save) { const k = t.dataset.save, num = ["daily_minutes", "weekly_goal"].includes(k);
     api.profile({ [k]: num ? Number(t.value) : t.value.trim(), onboarded_at: S.profile.onboarded_at || now() }).then(() => { toast("Saved"); if (num) render() }) }
   if (t.dataset.note) api.upd("items", t.dataset.note, { note: t.value.trim() }).then(() => toast("Note saved")).catch(() => {});

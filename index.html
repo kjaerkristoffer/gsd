@@ -134,6 +134,20 @@ main.enter{animation:viewIn .5s var(--ease) both}
  .fade-done .tile.done:hover .thumb img{filter:none;opacity:1}.fade-done .tile.done:hover .tx{opacity:1}}
 @media (hover:hover){.tile:hover{transform:translateY(-4px);box-shadow:var(--rim),0 0 0 .5px var(--hair),var(--sh2)}.tile:hover .thumb img{transform:scale(1.045)}
  .btn:not(:disabled):hover{filter:brightness(1.08)}.btn.ghost:hover,.chip:not(.on):hover{background:var(--glass-s)}.hd>button.small:hover{color:var(--fg)}}
+/* save composer: link, words and a picture in one box */
+.sv-box{margin-top:14px;border-radius:20px;background:var(--card);border:1px solid var(--hair2);box-shadow:inset 0 1px 2px rgba(0,0,0,.04);transition:border-color .2s,box-shadow .25s}
+.sv-box:focus-within{border-color:var(--fg);box-shadow:var(--ring)}
+.sv-box.drop,.ed-pic.drop{border-color:var(--blue);box-shadow:0 0 0 4px var(--blue-bg)}
+.sv-in{display:block;width:100%;min-height:104px;padding:14px 16px 6px;border:0;outline:0;background:transparent;resize:vertical;font:inherit;color:inherit;line-height:1.45}
+.sv-img{position:relative;margin:4px 12px 0;width:fit-content;max-width:calc(100% - 24px)}
+.sv-img img{display:block;max-height:180px;max-width:100%;border-radius:14px;box-shadow:0 0 0 .5px var(--hair),var(--sh1)}
+.sv-x{position:absolute;top:6px;right:6px;width:28px;height:28px;border-radius:999px;display:grid;place-items:center;font-size:12px;background:rgba(0,0,0,.6);color:#fff}
+.sv-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px 12px}
+.chip.sm{padding:5px 11px;font-size:12.5px}
+.sv-hint{margin-top:10px}
+.ed-pic{display:grid;place-items:center;gap:6px;min-height:140px;border-radius:18px;overflow:hidden;background:var(--soft);border:1px dashed var(--hair2);transition:border-color .2s,box-shadow .25s}
+.ed-pic img{display:block;width:100%;max-height:280px;object-fit:contain;background:var(--soft)}.ed-pic:has(img){border-style:solid}
+.ed-pic .big{font-size:34px}
 /* fields */
 .field{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--hair2);background:var(--card);padding:12px 14px;outline:0;box-shadow:inset 0 1px 2px rgba(0,0,0,.04);transition:border-color .2s,box-shadow .25s}
 .field:focus{border-color:var(--fg);box-shadow:var(--ring)}

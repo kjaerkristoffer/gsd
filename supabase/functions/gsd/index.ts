@@ -6,6 +6,7 @@
 //   POST /gsd/ask          user token                    answer from the library with sources
 //   POST /gsd/suggest      user token                    two new actions for an item (optional steer)
 //   POST /gsd/recipe       user token                    write a save out as a full recipe card (again), with Danish and "learn"
+//   POST /gsd/picture      user token                    set or remove the picture of a save (kept through re-reads)
 // Now: three slots shared by saves (items.lane = 'now') and single actions (actions.lane = 'now'); Up next holds five. The database enforces the caps,
 // logs every stay in Now (focus_log) and banks a done when a Now item is finished (done_tokens, at most 5).
 // Secrets: OPENAI_API_KEY (required), SUPADATA_API_KEY (needed for video transcripts and watching).
@@ -392,6 +393,10 @@ FIELDS
 - All text fields are plain text: no markdown, links or citations inside them.
 
 English fields are in English, the _da fields in Danish. Follow the person's STANDING PREFERENCES where they apply.`;
+// Added to UNDERSTAND when the person wrote something in their own words (or sent a picture) and asked GSD to look it up.
+const RESEARCH_NOTE = `
+
+RESEARCH MODE: this save is the person's own words or picture, and they asked you to look it up. Work out what they mean (a book, film, product, place, recipe, idea, event, person) and use web search to fill in what they did not write: the real name, who made it, what it is, where and when, prices, ratings, how to get it, how to do it. Search only for things that exist; a personal reminder or a plain idea needs no search. Facts you found on the web may go in summary, takeaways and entities (this overrides "only facts present in the content"). Never invent a fact you did not find. Keep the person's own intent: their words say why they saved it.`;
 const M_RECIPE = Deno.env.get("MODEL_RECIPE") ?? M_UNDERSTAND;
 const recipeOf = (e: any) => (e && typeof e.recipe === "object" && e.recipe) || null;
 const isRecipe = (kind: string, e: any) => kind === "recipe" || !!(recipeOf(e) && (list(recipeOf(e).ingredients).length || list(recipeOf(e).steps).length));
@@ -539,43 +544,52 @@ async function capture(req: Request, user: { id: string }) {
   const { data: used } = await admin.rpc("bump_usage", { p_user: user.id, p_day: today(), p_field: "captures", p_amount: 1 });
   if ((used ?? 0) > 100) return json(req, { error: "daily_limit", limit: 100 }, 429);
 
-  if (b.image_base64 || b.image_path) {
-    let path = String(b.image_path ?? "");
-    if (b.image_base64) {
-      const bytes = decodeBase64(String(b.image_base64).replace(/^data:[^,]+,/, ""));
-      if (bytes.length > 6_000_000) return json(req, { error: "too_large" }, 400);
-      path = `${user.id}/${crypto.randomUUID()}.jpg`;
-      const up = await admin.storage.from("captures").upload(path, bytes, { contentType: "image/jpeg" });
-      if (up.error) return json(req, { error: "upload_failed" }, 500);
-    } else if (!path.startsWith(user.id + "/")) return json(req, { error: "invalid_image" }, 400);
-    const { data, error } = await admin.from("items").insert({ user_id: user.id, source: "image", kind: "other", via, note, image_path: path, title: "Image", ...pinned }).select("id").single();
-    if (error) return json(req, { error: "db", message: error.message }, 500);
-    return done(data.id, false);
+  // An image can come on its own or with words or a link: it is stored first and goes with whatever else came.
+  let imagePath = "", imageBytes: Uint8Array | null = null;
+  if (b.image_base64) {
+    imageBytes = decodeBase64(String(b.image_base64).replace(/^data:[^,]+,/, ""));
+    if (imageBytes.length > 6_000_000) return json(req, { error: "too_large" }, 400);
+    imagePath = `${user.id}/${crypto.randomUUID()}.jpg`;
+    const up = await admin.storage.from("captures").upload(imagePath, imageBytes, { contentType: "image/jpeg" });
+    if (up.error) return json(req, { error: "upload_failed" }, 500);
+  } else if (b.image_path) {
+    imagePath = String(b.image_path);
+    if (!imagePath.startsWith(user.id + "/")) return json(req, { error: "invalid_image" }, 400);
   }
+  // research: the person asked GSD to look it up on the web while writing the card (their own words or an image).
+  const research = b.research === true || b.research === "true";
 
   const text = [b.url, b.text].filter(Boolean).join(" ").trim();
-  if (!text) return json(req, { error: "empty" }, 400);
+  if (!text && !imagePath) return json(req, { error: "empty" }, 400);
   const link = text.match(/https?:\/\/[^\s<>"']+/i)?.[0];
   if (!link) {
-    const { data, error } = await admin.from("items").insert({ user_id: user.id, source: "note", kind: "note", via, note, content_text: text.slice(0, 20000), title: text.slice(0, 80), ...pinned }).select("id").single();
+    const own = text.slice(0, 20000);
+    const row = imagePath ? { source: "image", kind: "other", image_path: imagePath, content_text: own || null, title: own ? own.slice(0, 80) : "Image" }
+      : { source: "note", kind: "note", content_text: own, title: own.slice(0, 80) };
+    const { data, error } = await admin.from("items").insert({ user_id: user.id, via, note, research, ...row, ...pinned }).select("id").single();
     if (error) return json(req, { error: "db", message: error.message }, 500);
     return done(data.id, false);
   }
+  // Words written around a link are the person's own: they join the note.
+  const words = text.replace(link, "").replace(/\s+/g, " ").trim().slice(0, 500);
+  const fullNote = [note, words].filter(Boolean).join("\n").slice(0, 1000);
   const c = canonical(link);
   if (!c) return json(req, { error: "invalid_url" }, 400);
   const { data: ex } = await admin.from("items").select("id,title,note,status,resaved_count,lane,deep_read").eq("user_id", user.id).eq("canonical_url", c.url).maybeSingle();
   if (ex) {
     await admin.from("items").update({
       resaved_count: ex.resaved_count + 1, last_saved_at: new Date().toISOString(),
-      note: note && !ex.note.includes(note) ? [ex.note, note].filter(Boolean).join("\n") : ex.note,
+      note: fullNote && !ex.note.includes(fullNote) ? [ex.note, fullNote].filter(Boolean).join("\n") : ex.note,
       ...(ex.status === "let_go" ? { status: "inbox", let_go_at: null } : {}), ...pinned,
       // Saved again asking for a full read: read it again, fully.
       ...(full && !ex.deep_read ? { deep_read: true, ...reread() } : {}),
     }).eq("id", ex.id);
     if (full && !ex.deep_read) await admin.rpc("call_internal", { path: "worker" });
+    // Saved again with a picture: it becomes the save's picture.
+    if (imageBytes) await setPicture(user.id, ex.id, imageBytes);
     return done(ex.id, true, ex.title, ex.lane);
   }
-  const { data, error } = await admin.from("items").insert({ user_id: user.id, url: link, canonical_url: c.url, source: c.source, start_seconds: c.start, via, note, deep_read: full, title: String(b.title ?? "").slice(0, 200) || (c.source === "maps" ? "Place" : c.url), ...pinned }).select("id").single();
+  const { data, error } = await admin.from("items").insert({ user_id: user.id, url: link, canonical_url: c.url, source: c.source, start_seconds: c.start, via, note: fullNote, deep_read: full, image_path: imagePath || null, title: String(b.title ?? "").slice(0, 200) || (c.source === "maps" ? "Place" : c.url), ...pinned }).select("id").single();
   if (error) return json(req, { error: "db", message: error.message }, 500);
   return done(data.id, false);
 }
@@ -838,7 +852,7 @@ async function processItem(item: any, diag: Diag): Promise<void> {
     if (dl.error) throw new Fail("unreadable");
     const bytes = new Uint8Array(await dl.data.arrayBuffer());
     parts.push({ type: "input_image", image_url: `data:image/jpeg;base64,${encodeBase64(bytes)}` });
-    await admin.storage.from("thumbs").upload(`${item.user_id}/${item.id}.jpg`, bytes, { contentType: "image/jpeg", upsert: true });
+    if (!item.thumb_locked) await admin.storage.from("thumbs").upload(`${item.user_id}/${item.id}.jpg`, bytes, { contentType: "image/jpeg", upsert: true });
     src.thumb = "stored";
   } else if (item.source !== "note") {
     await stage(item.id, { stage: "resolving" });
@@ -867,6 +881,15 @@ async function processItem(item: any, diag: Diag): Promise<void> {
     } else if (item.source === "maps") src = await fetchPlace(item, profile, diag);
     else src = await fetchWeb(item, profile, diag);
     for (const u of src.images) { try { const d = await toDataUrl(u); if (d) parts.push({ type: "input_image", image_url: d.dataUrl }); } catch { /* skip image */ } }
+    // A picture saved along with the link: the model looks at it, and it is the save's picture.
+    if (item.image_path) {
+      const dl = await admin.storage.from("captures").download(item.image_path);
+      if (!dl.error) {
+        const bytes = new Uint8Array(await dl.data.arrayBuffer());
+        parts.unshift({ type: "input_image", image_url: `data:image/jpeg;base64,${encodeBase64(bytes)}` });
+        if (!item.thumb_locked) { await admin.storage.from("thumbs").upload(`${item.user_id}/${item.id}.jpg`, bytes, { contentType: "image/jpeg", upsert: true }); src.thumb = "stored"; }
+      }
+    }
   }
 
   // Assemble the text the model reads, with [mm:ss] markers about every 30 seconds.
@@ -876,14 +899,14 @@ async function processItem(item: any, diag: Diag): Promise<void> {
   let content = [
     src.title && item.source !== "maps" && `TITLE: ${src.title}`, src.author && `AUTHOR: ${src.author}`, src.caption && `CAPTION:\n${src.caption}`,
     transcript && `TRANSCRIPT (what is said in the video):${transcript}`, src.visual, src.pageText && (item.source === "maps" ? src.pageText : `PAGE TEXT:\n${src.pageText}`),
-    item.source === "note" && item.content_text && `THEIR OWN TEXT:\n${item.content_text}`,
+    ["note", "image"].includes(item.source) && item.content_text && `THEIR OWN TEXT:\n${item.content_text}`,
   ].filter(Boolean).join("\n\n");
   if (content.length > 180000) content = content.slice(0, 120000) + "\n[...]\n" + content.slice(-60000);
 
   // Copy the thumbnail into our own storage (social CDN links expire).
   let thumbPath: string | null = src.thumb === "stored" ? `${item.user_id}/${item.id}.jpg` : null;
   let thumbPart: any = null;
-  if (src.thumb && src.thumb !== "stored") {
+  if (src.thumb && src.thumb !== "stored" && !item.thumb_locked) {
     try {
       const d = await toDataUrl(src.thumb);
       if (d && d.bytes.length < 1_500_000) {
@@ -896,14 +919,16 @@ async function processItem(item: any, diag: Diag): Promise<void> {
   // A video with nothing said and nothing watched: let the model at least look at the cover frame.
   if (thumbPart && !parts.length && !src.segments.length && !src.visual && VIDEO.includes(item.source)) parts.push(thumbPart);
 
-  await stage(item.id, { stage: "understanding", thumb_path: thumbPath, author: src.author || null, duration_seconds: src.duration ? Math.round(src.duration) : null, diag: diag.join("; ") || null,
-    ...(item.source === "note" ? {} : { content_text: content.slice(0, 200000) }), transcript: src.segments.length && src.segments.length < 6000 ? src.segments : null, provider_job: null });
+  await stage(item.id, { stage: "understanding", ...(item.thumb_locked ? {} : { thumb_path: thumbPath }), author: src.author || null, duration_seconds: src.duration ? Math.round(src.duration) : null, diag: diag.join("; ") || null,
+    ...(["note", "image"].includes(item.source) ? {} : { content_text: content.slice(0, 200000) }), transcript: src.segments.length && src.segments.length < 6000 ? src.segments : null, provider_job: null });
 
   parts.unshift({ type: "input_text", text: `${personText}\n\nSAVE\nURL: ${item.canonical_url ?? "(none)"}\nSource: ${item.source}\nTheir note: ${item.note || "(none)"}\n\n<content>\n${content || "(no readable text; look at the image if there is one, otherwise work from the URL only)"}\n</content>` });
   const model = parts.length > 1 ? M_VISION : M_UNDERSTAND;
   const format = { type: "json_schema", name: "save", strict: true, schema: understandSchema(folders.map((f) => f.name)) };
   let out: any;
-  try { out = JSON.parse(await respond("understand", item.user_id, model, UNDERSTAND, parts, { format, effort: "medium", max: 14000 })); }
+  // Their own words or picture, with "look it up" on: the model may search the web for the facts.
+  const look = item.research && ["note", "image"].includes(item.source);
+  try { out = JSON.parse(await respond("understand", item.user_id, model, look ? UNDERSTAND + RESEARCH_NOTE : UNDERSTAND, parts, { format, effort: "medium", max: 14000, ...(look ? { tools: [{ type: "web_search" }] } : {}) })); }
   catch (e) { if (e instanceof Fail) throw e; throw new Fail("ai_error", "model output was not valid JSON", true); }
 
   const tags = [...new Set(list(out.tags).map((t) => String(t).toLowerCase().trim()).filter(Boolean))].slice(0, 3);
@@ -1157,6 +1182,36 @@ async function study(req: Request, user: { id: string }) {
   return json(req, { study: g });
 }
 
+// ---------- pictures ----------
+// A picture the person chose for a save. It gets a new file name each time, so caches and colour tints refresh.
+async function setPicture(userId: string, itemId: string, bytes: Uint8Array | null) {
+  const { data: it } = await admin.from("items").select("thumb_path").eq("id", itemId).eq("user_id", userId).maybeSingle();
+  if (!it) return undefined;
+  let path: string | null = null;
+  if (bytes) {
+    path = `${userId}/${itemId}-${Date.now()}.jpg`;
+    const up = await admin.storage.from("thumbs").upload(path, bytes, { contentType: "image/jpeg", upsert: true });
+    if (up.error) throw new Fail("upload_failed", up.error.message);
+  }
+  await admin.from("items").update({ thumb_path: path, thumb_locked: true }).eq("id", itemId);
+  // An earlier chosen picture is not needed any more.
+  if (it.thumb_path && /-\d+\.jpg$/.test(it.thumb_path) && it.thumb_path !== path) await admin.storage.from("thumbs").remove([it.thumb_path]);
+  return path;
+}
+// POST /gsd/picture { item_id, image_base64 } sets the picture; { item_id, remove: true } takes it away.
+async function picture(req: Request, user: { id: string }) {
+  const b = await req.json().catch(() => ({}));
+  let bytes: Uint8Array | null = null;
+  if (!b.remove) {
+    if (!b.image_base64) return json(req, { error: "empty" }, 400);
+    bytes = decodeBase64(String(b.image_base64).replace(/^data:[^,]+,/, ""));
+    if (bytes.length > 6_000_000) return json(req, { error: "too_large" }, 400);
+  }
+  const path = await setPicture(user.id, String(b.item_id ?? ""), bytes);
+  if (path === undefined) return json(req, { error: "not_found" }, 404);
+  return json(req, { thumb_path: path });
+}
+
 // ---------- router ----------
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors(req) });
@@ -1172,6 +1227,7 @@ Deno.serve(async (req) => {
     if (route === "capture" && req.method === "POST") return await capture(req, user);
     if (user.via !== "jwt") return json(req, { error: "forbidden" }, 403);
     if (route === "ask" && req.method === "POST") return await ask(req, user);
+    if (route === "picture" && req.method === "POST") return await picture(req, user);
     if (route === "credits" && req.method === "POST") return await credits(req, user);
     if (route === "suggest" && req.method === "POST") return await suggest(req, user);
     if (route === "study" && req.method === "POST") return await study(req, user);
