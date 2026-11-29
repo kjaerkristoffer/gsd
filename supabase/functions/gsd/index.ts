@@ -6,9 +6,8 @@
 //   POST /gsd/ask          user token                    answer from the library with sources
 //   POST /gsd/suggest      user token                    two new actions for an item (optional steer)
 //   POST /gsd/recipe       user token                    write a save out as a full recipe card (again), with Danish and "learn"
-//   GET  /gsd/gate-check   capture token                 should the gate page open? (?app=instagram)
 // Now: three slots shared by saves (items.lane = 'now') and single actions (actions.lane = 'now'); Up next holds five. The database enforces the caps,
-// logs every stay in Now (focus_log) and banks a scroll pass when a Now item is finished (scroll_passes).
+// logs every stay in Now (focus_log) and banks a done when a Now item is finished (done_tokens, at most 5).
 // Secrets: OPENAI_API_KEY (required), SUPADATA_API_KEY (needed for video transcripts and watching).
 // Optional: MODEL_UNDERSTAND, MODEL_VISION, MODEL_ASK, MODEL_ENRICH, MODEL_EMBED, APP_ORIGINS.
 // Auth is done in code (verify_jwt is off) because capture tokens and the internal secret are not JWTs.
@@ -1158,29 +1157,6 @@ async function study(req: Request, user: { id: string }) {
   return json(req, { study: g });
 }
 
-// ---------- gate ----------
-// Called by an iPhone automation each time a social app opens. The page only opens when there is
-// no scroll pass running. `open` is "yes" or "no" because Shortcuts compares text more reliably than booleans.
-async function gateCheck(req: Request, user: { id: string }) {
-  const app = (new URL(req.url).searchParams.get("app") ?? "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 40);
-  const { data: p } = await admin.from("profiles").select("commitment").eq("user_id", user.id).maybeSingle();
-  const out = (gate: boolean, extra: Record<string, unknown> = {}) => json(req, { gate, open: gate ? "yes" : "no", ...extra });
-  if (!p || p.commitment === "none") return out(false, { reason: "gate_off" });
-  const nowIso = new Date().toISOString();
-  const [{ data: run }, { count: savesInNow }, { count: actsInNow }, { count: banked }] = await Promise.all([
-    admin.from("scroll_passes").select("ends_at,source").eq("user_id", user.id).gt("ends_at", nowIso).order("ends_at", { ascending: false }).limit(1).maybeSingle(),
-    admin.from("items").select("id", { count: "exact", head: true }).eq("user_id", user.id).eq("lane", "now"),
-    admin.from("actions").select("id", { count: "exact", head: true }).eq("user_id", user.id).eq("lane", "now"),
-    admin.from("scroll_passes").select("id", { count: "exact", head: true }).eq("user_id", user.id).eq("source", "earned").is("started_at", null),
-  ]);
-  const inNow = (savesInNow ?? 0) + (actsInNow ?? 0);
-  if (run) return out(false, { reason: run.source, minutes_left: Math.max(1, Math.ceil((new Date(run.ends_at).getTime() - Date.now()) / 60000)) });
-  // Count the pause (once per two minutes, so a double open is not two).
-  const { count: recent } = await admin.from("gate_events").select("id", { count: "exact", head: true }).eq("user_id", user.id).eq("choice", "shown").gte("created_at", new Date(Date.now() - 120000).toISOString());
-  if (!recent) await admin.from("gate_events").insert({ user_id: user.id, app, choice: "shown" });
-  return out(true, { reason: inNow ? (banked ? "pass_available" : "earn_first") : "now_empty", now: inNow, passes: banked ?? 0 });
-}
-
 // ---------- router ----------
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors(req) });
@@ -1194,7 +1170,6 @@ Deno.serve(async (req) => {
     const user = await whoIs(req);
     if (!user) return json(req, { error: "unauthorized" }, 401);
     if (route === "capture" && req.method === "POST") return await capture(req, user);
-    if (route === "gate-check") return await gateCheck(req, user);
     if (user.via !== "jwt") return json(req, { error: "forbidden" }, 403);
     if (route === "ask" && req.method === "POST") return await ask(req, user);
     if (route === "credits" && req.method === "POST") return await credits(req, user);

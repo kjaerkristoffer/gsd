@@ -59,7 +59,6 @@ const doneVerb = it => VERB[it.kind] || "Done";
 const markOf = it => MARK[it.kind] || "I did it";
 const RATE = { loved: ["😍", "Loved it"], good: ["👍", "Good"], meh: ["😐", "Meh"] };
 const tested = it => !!it.done_at && it.rating !== "meh"; // tried, and worth doing again
-const APPS = { instagram: "Instagram", youtube: "YouTube", tiktok: "TikTok", x: "X", twitter: "X", facebook: "Facebook", reddit: "Reddit" };
 const JW = { denmark: "dk", sweden: "se", norway: "no", finland: "fi", germany: "de", netherlands: "nl", france: "fr", spain: "es", italy: "it", "united kingdom": "uk", uk: "uk", england: "uk", "united states": "us", usa: "us", us: "us", canada: "ca", australia: "au" };
 const MODE = { learn: ["📚", "Learn"], create: ["🎨", "Create"], build: ["🛠️", "Build"], grow: ["🌱", "Grow"], experience: ["📍", "Experience"] };
 const RES = { article: "📰", book: "📖", paper: "📄", film: "🎬", show: "📺", podcast: "🎧", video: "▶️", tool: "🛠️", repo: "💻", course: "🎓", product: "🛍️", place: "📍", person: "👤", music: "🎵", other: "✨" };
@@ -99,7 +98,7 @@ function applyTheme() {
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { applyTheme(); if (S.screen === "app") render() });
 
 /* ---------- state ---------- */
-const S = { screen: "boot", user: null, profile: null, items: [], actions: [], cards: [], log: [], passes: [], gates: [], tokens: [],
+const S = { screen: "boot", user: null, profile: null, items: [], actions: [], cards: [], log: [], dones: [], tokens: [],
   tab: "now", sheet: null, q: "", fid: "", shelfTab: "todo", lib: "folders", folder: "", folders: [], mode: "inspire", seen: new Set(), ask: null,
   authMode: "in", authMsg: "", busy: false, related: {}, more: false, newToken: "", highlights: [], studyBusy: {} };
 let sb = null, confirmDel = null;
@@ -121,15 +120,14 @@ const api = {
     ]);
     S.profile = must(p); S.items = must(i); S.actions = must(a); S.cards = must(c); S.usage = u.data || []; S.folders = must(f); S.highlights = h.data || [];
   },
-  // Now's history, the scroll passes and the gate's pauses: what the gauge and the stats are made of.
+  // Now's history and every done earned and spent: what the gauge and the stats are made of.
   async loadFocus() {
     const since = new Date(Date.now() - 140 * 864e5).toISOString();
-    const [l, ps, g] = await Promise.all([
+    const [l, d] = await Promise.all([
       sb.from("focus_log").select("*").or(`ended_at.is.null,started_at.gte."${since}"`).order("started_at", { ascending: false }).limit(2000),
-      sb.from("scroll_passes").select("*").or(`started_at.is.null,earned_at.gte."${since}"`).order("earned_at", { ascending: false }).limit(2000),
-      sb.from("gate_events").select("choice,app,created_at").gte("created_at", since).order("created_at", { ascending: false }).limit(5000),
+      sb.from("done_tokens").select("id,item_id,action_id,earned_at,spent_at,app").order("earned_at", { ascending: false }).limit(5000),
     ]);
-    S.log = must(l); S.passes = must(ps); S.gates = must(g);
+    S.log = must(l); S.dones = must(d);
   },
   async upd(table, id, patch) {
     const key = table === "recall_cards" ? "cards" : table;
@@ -236,25 +234,18 @@ const actEm = a => { const r = item(a.item_id)?.resources?.[a.resource_idx]; ret
 const actType = a => { const r = item(a.item_id)?.resources?.[a.resource_idx]; return r ? cap1(r.type) : (MODE[a.mode] || MODE.grow)[1] };
 const daysIn = it => it.lane_at ? Math.floor((Date.now() - new Date(it.lane_at)) / 864e5) : 0;
 const goal = () => S.profile.weekly_goal || 3;
-const passMin = () => S.profile.pass_minutes || 15;
-const passTimer = () => { try { return localStorage.getItem("gsd_passtimer") === "1" } catch { return false } };
-const banked = () => S.passes.filter(p => p.source === "earned" && !p.started_at);
-const activePass = () => S.passes.find(p => p.ends_at && new Date(p.ends_at) > Date.now());
-const minsLeft = p => Math.max(1, Math.ceil((new Date(p.ends_at) - Date.now()) / 60000));
+// Dones: finishing from Now banks one (at most CAP); using one is your honest ticket to open Instagram.
+const CAP = 5;
+const banked = () => S.dones.filter(d => !d.spent_at);
+const spentIn = (off = 0) => S.dones.filter(d => d.spent_at && inWeek(d.spent_at, off)).length;
+const earnedIn = (off = 0) => S.dones.filter(d => inWeek(d.earned_at, off)).length;
+const bankWord = n => `${n} done${n === 1 ? "" : "s"}`;
 // Weeks start on Monday. off = 0 is this week, 1 is last week.
 function weekStart(off = 0) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7 * off); return d }
 const inWeek = (t, off) => { const x = new Date(t); return x >= weekStart(off) && (off === 0 || x < weekStart(off - 1)) };
 const finished = () => S.log.filter(l => l.outcome === "done");
 const weekDone = (off = 0) => finished().filter(l => inWeek(l.ended_at, off)).length;
 function streak() { let n = weekDone(0) >= goal() ? 1 : 0; for (let w = 1; w < 20; w++) { if (weekDone(w) >= goal()) n++; else break } return n }
-// Scrolling that went through GSD that week: passes, hunts and slips, in the minutes they actually ran.
-function weekScroll(off = 0) {
-  const ps = S.passes.filter(p => p.started_at && inWeek(p.started_at, off));
-  const minutes = ps.reduce((s, p) => s + Math.max(0, Math.round((Math.min(Date.now(), new Date(p.ends_at)) - new Date(p.started_at)) / 60000)), 0);
-  return { minutes, opened: ps.length, slips: ps.filter(p => p.source === "slip").length };
-}
-// Times the gate showed and you did not go on to scroll.
-const turnedBack = (off = 0) => Math.max(0, S.gates.filter(g => g.choice === "shown" && inWeek(g.created_at, off)).length - weekScroll(off).opened);
 function median(xs) { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
 // How well a save fits a free slot today: time you have, the weekend, what you care about, what's been waiting.
 function fitScore(it) {
@@ -356,17 +347,16 @@ const nrow = (x, btn, lead = "", attrs = "") => {
 const nextRow = it => nrow(it, `<div class="nrow-b"><button class="ib" data-act="pull" data-id="${it.id}" aria-label="Move into Now" title="Move into Now">⚡</button><button class="ib" data-act="tolib" data-id="${it.id}" aria-label="Back to the library" title="Back to the library">✕</button></div>`,
   `<button class="grip ngrip" data-act="nudge" data-id="${it.id}" aria-label="Drag, or use the arrow keys, to change the order" title="Drag to reorder"><i></i><i></i><i></i></button>`, ` data-sid="${it.id}"`);
 function vNow() {
-  const nw = nowItems(), nx = nextItems(), p = S.profile, g = goal(), wd = weekDone(), st = streak(), bk = banked(), ap = activePass(), ib = inbox(), du = dueCards();
+  const nw = nowItems(), nx = nextItems(), g = goal(), wd = weekDone(), st = streak(), bk = banked().length, ib = inbox(), du = dueCards();
   const h = new Date().getHours(), hi = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const pool = [...nx, ...candidates()];
   const recent = live().filter(i => !i.lane).slice(0, 4);
   return `<h1>${hi}.<br>${nw.length ? `<em>${["", "One thing", "Two things", "Three things"][Math.min(3, nw.length)]}</em> in Now.` : `Now is <em>clear</em>.`}</h1>
-  <p class="mute" style="margin-top:8px">${nw.length ? `Finish one to earn ${passMin()} minutes of scrolling.` : finished().length ? "You cleared it. Scrolling is open for a hunt: go find what's next." : "Pick up to three things you'll actually do. Everything else can wait."}</p>
+  <p class="mute" style="margin-top:8px">${nw.length ? "Finish one to earn a done: one trip to Instagram." : finished().length ? "You cleared it. Pick what's next." : "Pick up to three things you'll actually do. Everything else can wait."}</p>
   <div class="sec gwrap">${gauge(wd, g)}
-    <div class="chips gchips">${ap ? `<span class="chip b">⏱ <b data-left>${minsLeft(ap)}</b> min of scrolling left</span><button class="chip" data-act="endpass">End it now</button>`
-      : `<span class="chip${bk.length ? " g" : ""}">🎟️ ${bk.length ? `${bk.length} pass${bk.length > 1 ? "es" : ""} · ${bk.reduce((s, x) => s + x.minutes, 0)} min` : "No passes banked"}</span>`}
+    <div class="chips gchips"><button class="chip${bk ? " g" : ""}" data-act="bank">🎟️ ${bk}/${CAP} dones${bk ? " · use one" : ""}</button>
       <span class="chip">🔥 ${st ? `${st}-week streak` : "No streak yet"}</span>
-      ${p.commitment !== "none" ? `<span class="chip">📵 Turned back ${turnedBack()}× this week</span>` : `<button class="chip" data-act="capsetup">📵 Set up the scroll gate</button>`}</div></div>
+      <button class="chip" data-act="bank">📊 ${spentIn() ? `${spentIn()} used this week` : "Your stats"}</button></div></div>
   <div class="sec"><div class="hd"><h2>Now<span class="cnt">${nw.length}/3</span></h2><button class="small mute" data-act="rules">How it works</button></div>
     <div class="slots" data-sort="now">${nw.map((it, k) => isAct(it) ? actSlot(it, k + 1) : slotCard(it, k + 1)).join("")}${[...Array(Math.max(0, 3 - nw.length))].map((_, k) => emptySlot(nw.length + k + 1, pool[k])).join("")}</div>
     ${nw.length > 1 ? `<p class="tiny" style="margin-top:8px">Drag the numbers to change the order.</p>` : ""}</div>
@@ -608,21 +598,73 @@ function vExplore() {
     : `<p class="mute">Nothing to show in this mode yet.</p>`;
   return `<h1>Explore <em>your own</em> saves</h1><p class="mute" style="margin-top:8px">A feed that ends, made only of things you chose.</p><div class="scroll sec">${modes.map(([k, n]) => `<button class="chip ${S.mode === k ? "on" : ""}" data-act="mode" data-id="${k}">${n}</button>`).join("")}</div><div class="sec">${body}</div>`;
 }
-// Eight weeks of finishing from Now, against the weekly goal, with the scrolling that went through passes.
+// Eight weeks of finishing from Now, against the weekly goal, with the dones used each week.
 function weeksChart() {
-  const W = 8, g = goal(), data = Array.from({ length: W }, (_, k) => { const off = W - 1 - k; return { off, d: weekStart(off), done: weekDone(off), mins: weekScroll(off).minutes } });
+  const W = 8, g = goal(), data = Array.from({ length: W }, (_, k) => { const off = W - 1 - k; return { off, d: weekStart(off), done: weekDone(off), used: spentIn(off) } });
   const max = Math.max(g, ...data.map(x => x.done), 1), bw = 26, gw = 14, H = 110, top = 16, base = top + H, w = W * bw + (W - 1) * gw, y = v => base - (v / max) * H;
   const bars = data.map((x, k) => { const xx = k * (bw + gw), hgt = x.done ? Math.max(6, base - y(x.done)) : 0;
     return `<rect x="${xx}" y="${base - Math.max(hgt, 3)}" width="${bw}" height="${Math.max(hgt, 3)}" rx="${hgt ? 7 : 1.5}" class="${x.done >= g ? "wk-hit" : x.done ? "wk-bar on" : "wk-bar"}"/>${x.done ? `<text x="${xx + bw / 2}" y="${base - hgt - 6}" class="wk-v">${x.done}</text>` : ""}
       <text x="${xx + bw / 2}" y="${base + 16}" class="wk-l">${x.off ? x.d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "This wk"}</text>
-      <text x="${xx + bw / 2}" y="${base + 31}" class="wk-l">${x.mins ? `⏱ ${x.mins}` : "·"}</text>` }).join("");
+      <text x="${xx + bw / 2}" y="${base + 31}" class="wk-l">${x.used ? `🎟️ ${x.used}` : "·"}</text>` }).join("");
   return `<figure class="wk"><svg viewBox="-6 0 ${w + 12} ${base + 38}" role="img" aria-label="Finished from Now per week, oldest first: ${data.map(x => x.done).join(", ")}. Goal: ${g} a week.">
     <line x1="-6" x2="${w + 6}" y1="${y(g)}" y2="${y(g)}" class="wk-goal"/><text x="${w + 6}" y="${y(g) - 5}" class="wk-gl">goal ${g}</text>${bars}</svg>
-    <figcaption class="tiny">Bars: things finished from Now each week. ⏱ minutes of scrolling through GSD passes.</figcaption></figure>`;
+    <figcaption class="tiny">Bars: things finished from Now each week. 🎟️ dones you used that week.</figcaption></figure>`;
+}
+/* ---------- dones: the bank, and the game around it ---------- */
+const tickets = n => `<div class="tks" role="img" aria-label="${n} of ${CAP} dones in the bank">${[...Array(CAP)].map((_, k) => `<span class="tk${k < n ? " on" : ""}" aria-hidden="true">${k < n ? "🎟️" : ""}</span>`).join("")}</div>`;
+const LEVELS = [[0, "Scroller"], [3, "Starter"], [10, "Doer"], [25, "Finisher"], [50, "Machine"], [100, "GSD Legend"]];
+const gap = ms => ms < 864e5 ? `${Math.max(0, Math.floor(ms / 36e5))}h` : `${Math.floor(ms / 864e5)}d`;
+function doneStats() {
+  const all = S.dones, spends = all.filter(d => d.spent_at).map(d => +new Date(d.spent_at)).sort((a, b) => a - b), first = all.length ? Math.min(...all.map(d => +new Date(d.earned_at))) : 0;
+  // Clean stretches: from the first done to the first use, between uses, and from the last use until now.
+  const marks = [first, ...spends, Date.now()], gaps = marks.slice(1).map((t, k) => t - marks[k]);
+  // The fullest the bank has been, replayed from every earn and use.
+  let bal = 0, maxBank = 0; all.flatMap(d => [[+new Date(d.earned_at), 1], ...(d.spent_at ? [[+new Date(d.spent_at), -1]] : [])]).sort((a, b) => a[0] - b[0]).forEach(([, v]) => { bal += v; maxBank = Math.max(maxBank, bal) });
+  const earned = all.length, used = spends.length, lv = LEVELS.filter(l => earned >= l[0]).length - 1;
+  return { earned, used, keep: earned ? Math.round(100 * (earned - used) / earned) : 0, clean: first ? Date.now() - (spends.at(-1) || first) : 0, best: first ? Math.max(...gaps) : 0, maxBank,
+    lv, lvName: LEVELS[lv][1], next: LEVELS[lv + 1], from: LEVELS[lv][0],
+    saverWeek: Array.from({ length: 8 }, (_, w) => w).some(w => earnedIn(w) >= 3 && !spentIn(w)),
+    parts: [["🌅 Morning", 5, 12], ["☀️ Afternoon", 12, 17], ["🌆 Evening", 17, 22], ["🌙 Night", 22, 29]].map(([n, a, b]) => [n, spends.filter(t => { const h = new Date(t).getHours(); return (h < 5 ? h + 24 : h) >= a && (h < 5 ? h + 24 : h) < b }).length]) };
+}
+// Eight weeks of dones: earned (solid) next to used (light).
+function bankChart() {
+  const W = 8, data = Array.from({ length: W }, (_, k) => { const off = W - 1 - k; return { off, d: weekStart(off), e: earnedIn(off), u: spentIn(off) } });
+  const max = Math.max(1, ...data.flatMap(x => [x.e, x.u])), bw = 13, gw = 14, H = 90, base = 14 + H, w = W * (2 * bw + 3) + (W - 1) * gw;
+  const bar = (x, v, cls) => { const h = v ? Math.max(5, v / max * H) : 2; return `<rect x="${x}" y="${base - h}" width="${bw}" height="${h}" rx="${v ? 5 : 1}" class="${v ? cls : "wk-bar"}"/>${v ? `<text x="${x + bw / 2}" y="${base - h - 5}" class="wk-v">${v}</text>` : ""}` };
+  return `<figure class="wk"><svg viewBox="-4 0 ${w + 8} ${base + 22}" role="img" aria-label="Dones earned and used per week, oldest first: ${data.map(x => `${x.e} earned, ${x.u} used`).join("; ")}.">
+    ${data.map((x, k) => { const xx = k * (2 * bw + 3 + gw); return bar(xx, x.e, "wk-hit") + bar(xx + bw + 3, x.u, "wk-bar on") + `<text x="${xx + bw + 1.5}" y="${base + 16}" class="wk-l">${x.off ? x.d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "This wk"}</text>` }).join("")}</svg>
+    <figcaption class="tiny"><span class="lg lg-e"></span> earned <span class="lg lg-u"></span> used, per week</figcaption></figure>`;
+}
+function bankSheet(s) {
+  const bk = banked().length, st = doneStats(), wk = { e: earnedIn(), u: spentIn() };
+  const badges = [["🎟️", "First done", "Earn your first done", st.earned >= 1], ["🏦", "Full bank", `Hold ${CAP} at once`, st.maxBank >= CAP], ["🧘", "Clean day", "A day without using one", st.best >= 864e5],
+    ["🗓️", "Clean week", "Seven days without using one", st.best >= 7 * 864e5], ["🐢", "Saver", "Earn 3+ in a week and use none", st.saverWeek], ["💪", "Ten", "Earn 10 dones", st.earned >= 10],
+    ["🔥", "Fifty", "Earn 50 dones", st.earned >= 50], ["🎯", "On a roll", "Hit your weekly goal 4 weeks running", streak() >= 4], ["💯", "Hundred", "Earn 100 dones", st.earned >= 100]];
+  const got = badges.filter(b => b[3]).length, maxPart = Math.max(1, ...st.parts.map(p => p[1]));
+  const log = S.dones.flatMap(d => [{ t: d.earned_at, up: true, d }, ...(d.spent_at ? [{ t: d.spent_at, up: false, d }] : [])]).sort((a, b) => new Date(b.t) - new Date(a.t)).slice(0, 8);
+  const what = d => (d.action_id && actOf(d.action_id)?.title) || item(d.item_id)?.title || "something in Now";
+  return `<div class="bk-hero"><div class="tiny">Your bank</div>${tickets(bk)}
+    <h2>${bk} of ${CAP} <em>dones</em></h2>
+    <button class="btn bk-use" data-act="spend" ${bk ? "" : "disabled"}>🎟️ Use a done · open Instagram</button>
+    ${s.used && S.dones.some(d => d.id === s.used && d.spent_at) ? `<a class="btn ghost bk-use" href="https://www.instagram.com/" target="_blank" rel="noopener noreferrer">Open Instagram ↗</a>` : ""}
+    <p class="tiny" style="margin-top:10px">${!bk ? "Bank's empty. Finish something in Now to earn one." : bk === CAP ? "Bank's full: the next thing you finish won't fit. Use one, or enjoy the restraint." : "One done, one trip. Nothing is tracked: it's on your honour."}</p></div>
+  <div class="card soft bk-lv"><div class="row" style="justify-content:space-between;align-items:baseline"><h3>Level ${st.lv + 1} · ${st.lvName}</h3><span class="small mute">${st.earned} earned</span></div>
+    <div class="bar" style="margin:10px 0 6px"><i style="width:${st.next ? Math.min(100, 100 * (st.earned - st.from) / (st.next[0] - st.from)) : 100}%"></i></div>
+    <div class="tiny">${st.next ? `${st.next[0] - st.earned} more to ${st.next[1]}` : "Top level. Legendary."}</div></div>
+  <div class="grid bk-stats">
+    <div class="stat"><b>${gap(st.clean)}</b><span class="small mute">since you last used one</span></div>
+    <div class="stat"><b>${gap(st.best)}</b><span class="small mute">longest clean stretch</span></div>
+    <div class="stat"><b>${st.keep}%</b><span class="small mute">of dones kept, not used</span></div>
+    <div class="stat"><b>${wk.e} / ${wk.u}</b><span class="small mute">earned / used this week</span></div></div>
+  <h3 class="sec">Earned vs used</h3>${bankChart()}
+  ${st.used ? `<h3 class="sec">When you use them</h3><div class="bk-parts">${st.parts.map(([n, v]) => `<div class="bk-part"><span class="small">${n}</span><div class="bar"><i style="width:${100 * v / maxPart}%"></i></div><b class="small">${v}</b></div>`).join("")}</div>` : ""}
+  <h3 class="sec">Badges <span class="small mute">${got}/${badges.length}</span></h3>
+  <div class="bk-badges">${badges.map(([e, n, how, on]) => `<div class="bk-b${on ? " on" : ""}" title="${esc(how)}"><span class="bk-be" aria-hidden="true">${on ? e : "🔒"}</span><b class="small">${n}</b><span class="tiny">${esc(how)}</span></div>`).join("")}</div>
+  ${log.length ? `<h3 class="sec">Latest</h3><div class="stack bk-log">${log.map(x => `<div class="bk-row"><span class="bk-d ${x.up ? "up" : "dn"}">${x.up ? "+1" : "−1"}</span><span class="small">${x.up ? `Finished ${esc(what(x.d))}` : `Used on ${esc(cap1(x.d.app || "instagram"))}`}</span><span class="tiny">${ago(x.t)}</span></div>`).join("")}</div>` : ""}`;
 }
 function vProfile() {
-  const p = S.profile, fin = finished(), md = median(fin.map(l => (new Date(l.ended_at) - new Date(l.started_at)) / 864e5)), ws = weekScroll();
-  const parked = S.log.filter(l => l.outcome === "parked" || l.outcome === "dropped").length, timer = passTimer();
+  const p = S.profile, fin = finished(), md = median(fin.map(l => (new Date(l.ended_at) - new Date(l.started_at)) / 864e5));
+  const parked = S.log.filter(l => l.outcome === "parked" || l.outcome === "dropped").length;
   return `<h1>You</h1>
   ${p.onboarded_at ? "" : `<div class="banner sec">Welcome. Pick what you care about and write a line about your goals; every suggestion GSD makes is fitted to this.</div>`}
   <div class="sec"><div class="hd"><h2>Your focus</h2><span class="small mute">last 8 weeks</span></div>
@@ -630,23 +672,14 @@ function vProfile() {
     <div class="grid" style="margin-top:16px">
       <div class="stat"><b>${fin.length}</b><span class="small mute">finished from Now</span></div>
       <div class="stat"><b>${md == null ? "–" : md < 1 ? "<1" : Math.round(md)}</b><span class="small mute">days to finish, typically</span></div>
-      <div class="stat"><b>${ws.minutes}</b><span class="small mute">min scrolled through GSD this week</span></div>
-      <div class="stat"><b>${turnedBack()}</b><span class="small mute">times you turned back this week</span></div>
-      <div class="stat"><b>${ws.slips}</b><span class="small mute">${ws.slips === 1 ? "slip" : "slips"} this week</span></div>
+      <button class="stat" data-act="bank"><b>${banked().length}/${CAP}</b><span class="small mute">dones in the bank ›</span></button>
+      <button class="stat" data-act="bank"><b>${spentIn()}</b><span class="small mute">dones used this week ›</span></button>
       <div class="stat"><b>${parked}</b><span class="small mute">parked or dropped</span></div></div>
     ${fin.length ? `<h3 style="margin-top:20px">Recently finished</h3><div class="stack" style="margin-top:10px;gap:8px">${fin.slice(0, 6).map(l => `<button class="frow" ${l.item_id && item(l.item_id) ? `data-act="open" data-id="${l.item_id}"` : "disabled"}><span aria-hidden="true">${KIND[l.kind] || RES[l.kind] || "✨"}</span><b>${esc(l.title || "Untitled")}</b><span class="tiny">${l.rating ? RATE[l.rating][0] + " " : ""}${ago(l.ended_at)}</span></button>`).join("")}</div>` : ""}</div>
   <div class="sec"><div class="hd"><h2>The rules</h2><button class="small mute" data-act="rules">How it works</button></div>
     <label class="l" for="wg" style="margin-top:0">Weekly goal: things finished from Now</label>
     <select class="field" id="wg" data-save="weekly_goal">${[1, 2, 3, 4, 5, 6, 7, 10, 14].map(n => `<option value="${n}" ${goal() == n ? "selected" : ""}>${n} a week</option>`).join("")}</select>
-    <label class="l" for="pm">One scroll pass is</label>
-    <select class="field" id="pm" data-save="pass_minutes">${[5, 10, 15, 20, 30, 45].map(n => `<option value="${n}" ${passMin() == n ? "selected" : ""}>${n} minutes</option>`).join("")}</select>
-    <label class="l" for="pc">Passes you can bank</label>
-    <select class="field" id="pc" data-save="pass_cap">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${(p.pass_cap || 3) == n ? "selected" : ""}>${n}</option>`).join("")}</select>
-    <label class="l" for="intention">What the gate says (optional)</label>
-    <input class="field" id="intention" data-save="intention" placeholder="e.g. Do the thing, then scroll." value="${esc(p.intention)}">
-    <div class="row" style="margin-top:12px"><button class="chip ${p.commitment !== "none" ? "on" : ""}" data-act="commit">${p.commitment !== "none" ? "✓ " : ""}Scroll gate on Instagram, YouTube and TikTok</button>
-      <button class="chip ${timer ? "on" : ""}" data-act="passtimer">${timer ? "✓ " : ""}Ring when a pass ends (this phone)</button></div>
-    <p class="tiny" style="margin-top:8px">The gate needs a one-time iPhone automation: <button class="tiny" style="text-decoration:underline" data-act="capsetup">set it up</button>. “Open anyway” always works, and counts as a slip.</p></div>
+    <p class="tiny" style="margin-top:8px">Each thing you finish from Now earns a done; you can hold ${CAP}. Using one is your ticket to open Instagram. No tracking, just honesty: <button class="tiny" style="text-decoration:underline" data-act="bank">your dones and stats</button>.</p></div>
   <div class="sec"><div class="hd"><h2>What you care about</h2></div>
     <div class="chips">${S.folders.map(f => `<button class="chip ${p.interests?.includes(f.name) ? "on" : ""}" data-act="interest" data-id="${esc(f.name)}">${esc(fLabel(f))}</button>`).join("")}</div>
     <label class="l" for="goals">The life you're building, in a sentence or two</label>
@@ -671,7 +704,7 @@ function vProfile() {
   <div class="sec"><div class="hd"><h2>Appearance</h2></div>
     <div class="chips">${[["auto", "Match my device"], ["light", "☀️ Light"], ["dark", "🌙 Dark"]].map(([k, n]) => `<button class="chip ${themePref() === k ? "on" : ""}" data-act="theme" data-id="${k}">${n}</button>`).join("")}</div></div>
   <div class="sec"><div class="hd"><h2>Save from anywhere</h2></div>
-    <div class="row"><button class="btn ghost" data-act="capsetup">📱 Set up the iPhone share sheet and gate</button></div>
+    <div class="row"><button class="btn ghost" data-act="capsetup">📱 Set up the iPhone share sheet</button></div>
     <p class="small mute" style="margin-top:10px"><b>Computer:</b> add a bookmark with this address, then click it on any page:</p>
     <code class="small" style="word-break:break-all;display:block;margin-top:6px">javascript:location.href='${esc(location.origin + location.pathname)}?url='+encodeURIComponent(location.href)</code></div>
   <div class="sec row"><span class="small mute">${esc(S.user?.email || "")}</span><button class="btn sm ghost" data-act="signout">Sign out</button></div>`;
@@ -685,7 +718,6 @@ function pickList() {
   return `${nx.length && !q ? `<div class="tiny" style="margin:16px 0 6px">Up next</div><div class="nlist">${nx.map(row).join("")}</div>` : ""}
     <div class="tiny" style="margin:16px 0 6px">${q ? "Matches" : "Good fits for today"}</div>${pool.length ? `<div class="nlist">${pool.map(row).join("")}</div>` : `<p class="small mute">${q ? "Nothing matches." : "Nothing waiting in your library. Save something first."}</p>`}`;
 }
-const gateRow = it => nrow(it, `<button class="btn sm keep" data-act="finish" data-id="${it.id}" aria-label="Mark ${esc(it.title || "it")} as done">✓</button>`);
 function sheetHtml() {
   const s = S.sheet; if (!s) return "";
   if (s.type === "item") return itemView(item(s.id));
@@ -699,7 +731,7 @@ function sheetHtml() {
     <p class="tiny" style="margin-top:6px">${fullBlocked() ? `Only ${crWord(crLeft())} left, kept for quick reads until Supadata renews.` : s.full ? "Also watches clips up to 3 minutes and transcribes speech that has no subtitles: about 7 transcript credits for a reel under a minute, 12 up to two." : "Off: a quick read from the caption and existing subtitles, 1–2 transcript credits. You can read it fully later."}${crLeft() != null && !fullBlocked() ? ` ${crLeft()} left.` : ""}</p>
     <label class="l">Where does it go?</label>
     <div class="seg" role="radiogroup" aria-label="Where it goes">${[["now", `⚡ Now${free ? ` · ${free} free` : " · full"}`], ["next", "⏭ Up next"], ["library", "📚 Library"]].map(([k, n]) => `<button role="radio" aria-checked="${lane === k}" class="${lane === k ? "on" : ""}" data-act="savelane" data-id="${k}">${n}</button>`).join("")}</div>
-    <p class="tiny" style="margin-top:8px">${lane === "now" ? (free ? "It becomes one of your three. Finishing it earns a scroll pass." : "Now is full, so it goes first in Up next. Swap it in when a slot frees up.") : lane === "next" ? "It waits in line for a free slot." : "It goes in its folder. Pull it into Now whenever you're ready."}</p>
+    <p class="tiny" style="margin-top:8px">${lane === "now" ? (free ? "It becomes one of your three. Finishing it earns a done." : "Now is full, so it goes first in Up next. Swap it in when a slot frees up.") : lane === "next" ? "It waits in line for a free slot." : "It goes in its folder. Pull it into Now whenever you're ready."}</p>
     <div class="row" style="margin-top:16px"><button class="btn" data-act="dosave" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="spin"></span> Saving' : "Save"}</button>
     <label class="btn ghost" style="cursor:pointer">🖼️ Add image<input type="file" id="img" accept="image/*" hidden></label><button class="btn ghost" data-act="close">Cancel</button></div>` }
   if (s.type === "triage") { const it = inbox()[0], free = 3 - nowItems().length;
@@ -714,16 +746,16 @@ function sheetHtml() {
       ${s.show ? `<div class="card soft" style="margin-top:14px">${esc(c.a)}</div>
         <div class="row" style="margin-top:16px"><button class="btn keep" style="flex:1" data-act="rc" data-id="${c.id}|got">Got it</button><button class="btn ghost" style="flex:1" data-act="rc" data-id="${c.id}|almost">Almost</button><button class="btn ghost" style="flex:1" data-act="rc" data-id="${c.id}|forgot">Forgot</button></div>`
         : `<button class="btn" style="margin-top:16px" data-act="reveal">Show answer</button>`}` }
-  if (s.type === "finish" && actOf(s.id)) { const a = actOf(s.id), it = item(a.item_id), inNow = a.lane === "now", room = banked().length < (S.profile.pass_cap || 3);
+  if (s.type === "finish" && actOf(s.id)) { const a = actOf(s.id), it = item(a.item_id), inNow = a.lane === "now", room = banked().length < CAP;
     b = `<h2>${inNow ? `Nice. <em>GSD.</em>` : "Done?"}</h2><p class="mute" style="margin-top:4px">${esc(a.title)}${it ? ` <span class="tiny">· from ${esc(it.title)}</span>` : ""}</p>
     <label class="l" for="rf">What did you take from it? (optional)</label>
     <textarea class="field" id="rf" placeholder="One line is plenty">${esc(s.text ?? "")}</textarea>
     <div class="row" style="margin-top:12px"><button class="chip ${s.wis ? "on" : ""}" data-act="tog" data-id="wis">${s.wis ? "✓ " : ""}💎 Also save the note to Wisdom</button></div>
     <button class="btn keep" style="margin-top:18px;width:100%" data-act="dofinish" data-id="${a.id}" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="spin"></span>' : "✓"} Done</button>
-    <p class="tiny" style="margin-top:10px;text-align:center">${inNow ? (room ? `Earns a ${passMin()}-minute scroll pass.` : `Your pass bank is full (${S.profile.pass_cap || 3}). Spend one to earn more.`) : "Passes are earned by finishing things in Now."}</p>` }
+    <p class="tiny" style="margin-top:10px;text-align:center">${inNow ? (room ? "Earns a done 🎟️" : `Your bank is full (${CAP}/${CAP}). Use one to earn more.`) : "Dones are earned by finishing things in Now."}</p>` }
   else if (s.type === "finish") { const it = item(s.id);
     if (!it) b = `<h2>This save is gone.</h2>`;
-    else { const inNow = it.lane === "now", room = banked().length < (S.profile.pass_cap || 3), recipe = it.kind === "recipe";
+    else { const inNow = it.lane === "now", room = banked().length < CAP, recipe = it.kind === "recipe";
       b = `<h2>${inNow ? `Nice. <em>GSD.</em>` : esc(markOf(it))}</h2><p class="mute" style="margin-top:4px">${esc(it.title)}</p>
       <div class="tiny" style="margin-top:18px">How was it?</div>
       <div class="rate">${Object.entries(RATE).map(([k, [e, n]]) => `<button class="${s.rating === k ? "on" : ""}" data-act="rate" data-id="${k}" aria-pressed="${s.rating === k}"><span aria-hidden="true">${e}</span>${n}</button>`).join("")}</div>
@@ -731,13 +763,14 @@ function sheetHtml() {
       <textarea class="field" id="rf" placeholder="${recipe ? "More garlic. 25 minutes, not 20." : "One line is plenty"}">${esc(s.text ?? "")}</textarea>
       <div class="row" style="margin-top:12px"><button class="chip ${s.wis ? "on" : ""}" data-act="tog" data-id="wis">${s.wis ? "✓ " : ""}💎 Also save the note to Wisdom</button></div>
       <button class="btn keep" style="margin-top:18px;width:100%" data-act="dofinish" data-id="${it.id}" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="spin"></span>' : "✓"} ${inNow ? "Done" : esc(markOf(it))}</button>
-      <p class="tiny" style="margin-top:10px;text-align:center">${inNow ? (room ? `Earns a ${passMin()}-minute scroll pass.` : `Your pass bank is full (${S.profile.pass_cap || 3}). Spend one to earn more.`) : "Logged in its folder. Passes are earned by finishing things in Now."}</p>` } }
-  if (s.type === "earned") { const nw = nowItems(), bk = banked(), pool = [...nextItems(), ...candidates()].slice(0, 3 - nw.length);
-    b = `<div class="big-em" aria-hidden="true">${s.got ? "🎟️" : "✅"}</div><h2 style="text-align:center">${s.got ? `+${s.got} minutes <em>earned</em>` : "Done."}</h2>
-    <p class="mute" style="text-align:center;margin-top:6px">${[bk.length ? `${bk.length} pass${bk.length > 1 ? "es" : ""} banked · ${bk.reduce((a, x) => a + x.minutes, 0)} min` : "", !nw.length ? "Now is clear. All three done 🎉" : "", weekDone() >= goal() ? `Weekly goal hit (${weekDone()}/${goal()}).` : `${weekDone()} of ${goal()} this week.`].filter(Boolean).join(" · ")}</p>
-    ${s.save && !item(s.save)?.done_at ? `<div class="gate-box" style="text-align:center"><p>That was the last one from <b>${esc(item(s.save).title)}</b>.</p><button class="btn ghost" data-act="finish" data-id="${s.save}">✓ Mark the whole save as done</button></div>` : ""}
+      <p class="tiny" style="margin-top:10px;text-align:center">${inNow ? (room ? "Earns a done 🎟️" : `Your bank is full (${CAP}/${CAP}). Use one to earn more.`) : "Logged in its folder. Dones are earned by finishing things in Now."}</p>` } }
+  if (s.type === "earned") { const nw = nowItems(), bk = banked().length, pool = [...nextItems(), ...candidates()].slice(0, 3 - nw.length);
+    b = `<div class="big-em" aria-hidden="true">${s.got ? "🎟️" : "✅"}</div><h2 style="text-align:center">${s.got ? `+1 done <em>earned</em>` : "Done."}</h2>
+    ${s.got ? tickets(bk) : ""}
+    <p class="mute" style="text-align:center;margin-top:6px">${[s.got ? `${bk}/${CAP} in the bank` : s.full ? `Bank full (${CAP}/${CAP}), so no done this time` : "", !nw.length ? "Now is clear. All three done 🎉" : "", weekDone() >= goal() ? `Weekly goal hit (${weekDone()}/${goal()}).` : `${weekDone()} of ${goal()} this week.`].filter(Boolean).join(" · ")}</p>
+    ${s.save && !item(s.save)?.done_at ? `<div class="note-box" style="text-align:center"><p>That was the last one from <b>${esc(item(s.save).title)}</b>.</p><button class="btn ghost" data-act="finish" data-id="${s.save}">✓ Mark the whole save as done</button></div>` : ""}
     ${pool.length ? `<div class="tiny" style="margin:20px 0 6px">Fill the free slot</div><div class="nlist">${pool.map(it => nrow(it, `<button class="btn sm" data-act="pickit" data-id="${it.id}">⚡ Now</button>`)).join("")}</div>` : ""}
-    <div class="row" style="margin-top:20px;justify-content:center">${s.back?.type === "gate" ? `<button class="btn" data-act="togate">Back to the gate</button>` : ""}<button class="btn${s.back?.type === "gate" ? " ghost" : ""}" data-act="close">Done</button></div>` }
+    <div class="row" style="margin-top:20px;justify-content:center"><button class="btn" data-act="close">Done</button><button class="btn ghost" data-act="bank">📊 Dones and stats</button></div>` }
   if (s.type === "swap") { const it = entry(s.id);
     b = `<h2>Now is <em>full</em></h2><p class="mute" style="margin-top:4px">Three is the point. Swap one out to make room for “${esc(it?.title || "this")}”.</p>
     <div class="nlist" style="margin-top:16px">${nowItems().map(o => nrow(o, `<button class="btn sm ghost" data-act="swapout" data-id="${o.id}">Swap out</button>`)).join("")}</div>
@@ -769,15 +802,14 @@ function sheetHtml() {
     <div class="row" style="margin-top:16px">${cur.id !== "none" ? `<button class="btn ghost" data-act="showfolder" data-id="${cur.id}">Everything in ${esc(cur.name)}</button>` : ""}<button class="btn ghost" data-act="fback">Back</button></div>` }
   if (s.type === "pick") b = `<h2>${s.lane === "next" ? "Add to <em>Up next</em>" : "Fill a <em>slot</em>"}</h2>
     <input class="field search" id="pq" type="search" placeholder="Search your library" value="${esc(s.q || "")}" aria-label="Search your library" style="margin-top:14px"><div id="picklist">${pickList()}</div>`;
-  if (s.type === "rules") { const m = passMin(), cap = S.profile.pass_cap || 3;
+  if (s.type === "rules") {
     b = `<h2>How <em>Now</em> works</h2><p class="mute" style="margin-top:4px">Fewer possibilities. More done.</p>
     <ol class="rules">
       <li><b>Three slots.</b> Only three things are active at a time. Everything else waits in Up next (five) or in your Library folders.</li>
-      <li><b>Finish to earn.</b> Each thing you finish from Now earns a ${m}-minute scroll pass. You can bank ${cap}.</li>
-      <li><b>Clear all three, then hunt.</b> When Now is empty, scrolling opens in ${m}-minute hunts to find what's next. Share finds straight into Now.</li>
-      <li><b>The gate.</b> With the iPhone automation on, opening Instagram, YouTube or TikTok shows your Now first. “Open anyway” always works, and counts as a slip.</li>
+      <li><b>Finish to earn.</b> Each thing you finish from Now earns a done 🎟️. You can hold ${CAP}.</li>
+      <li><b>Use a done to scroll.</b> Want Instagram? Use a done first. Nothing is blocked or tracked: it's an honest deal with yourself, and your stats keep score.</li>
       <li><b>The gauge.</b> It fills as you finish things this week. The goal is ${goal()} a week; hit it week after week for a streak.</li></ol>
-    <div class="row" style="margin-top:18px"><button class="btn" data-act="close">Got it</button>${S.profile.commitment === "none" ? `<button class="btn ghost" data-act="capsetup">📵 Set up the gate</button>` : ""}</div>` }
+    <div class="row" style="margin-top:18px"><button class="btn" data-act="close">Got it</button></div>` }
   if (s.type === "done") b = "";
   if (s.type === "dismiss") b = `<h2>Not for you?</h2><p class="small mute" style="margin-top:4px">Optional: tell GSD why, so suggestions get better.</p>
     <div class="chips" style="margin-top:14px">${[["big", "Too big"], ["no", "Not interested"], ["did", "Did it already"]].map(([k, n]) => `<button class="chip" data-act="dismissed" data-id="${s.id}|${k}">${n}</button>`).join("")}</div>`;
@@ -789,20 +821,12 @@ function sheetHtml() {
   if (s.type === "ownact") b = `<h2>Your own plan</h2><p class="small mute" style="margin-top:4px">What will count as having done it?</p><label class="l" for="oa">The plan</label><input class="field" id="oa" placeholder="Start with a verb">
     <label class="l" for="om">Kind</label><select class="field" id="om">${Object.entries(MODE).map(([k, v]) => `<option value="${k}">${v[0]} ${v[1]}</option>`).join("")}</select>
     <button class="btn" style="margin-top:16px" data-act="addown" data-id="${s.item || ""}">Make it the plan</button>`;
-  if (s.type === "gate") { const nw = nowItems(), bk = banked(), ap = activePass(), app = APPS[s.app] || cap1(s.app || "") || "scrolling", m = passMin();
-    b = `<div class="tiny">A pause before ${esc(app)}</div><h2 class="gate-h">${esc(S.profile.intention || (nw.length ? "Earn it first." : "Now is clear."))}</h2>
-    ${ap ? `<div class="gate-box"><p><b>⏱ ${minsLeft(ap)} minutes left on your pass.</b></p><button class="btn" data-act="gogo" data-id="${esc(s.app || "")}">Continue to ${esc(app)}</button></div>`
-    : `${nw.length ? `<div class="tiny" style="margin:16px 0 6px">Your Now</div><div class="nlist">${nw.map(gateRow).join("")}</div>` : ""}
-      <div class="gate-box">${nw.length && bk.length ? `<p><b>🎟️ You've earned ${bk.length} pass${bk.length > 1 ? "es" : ""}.</b> Spend one on ${bk[0].minutes} minutes of ${esc(app)}?</p><button class="btn" data-act="usepass" data-id="pass">Start a ${bk[0].minutes}-minute pass</button>`
-        : nw.length ? `<p><b>Finish one of these to earn ${m} minutes.</b> Tap ✓ when it's done, then come back here.</p>`
-        : `<p><b>You cleared all three.</b> Scroll with a purpose: find up to three things worth doing and share them to GSD → Now.</p><button class="btn" data-act="usepass" data-id="hunt">Start hunting · ${m} min</button>`}</div>
-      <div class="stack" style="margin-top:14px;gap:10px;align-items:center"><button class="btn ghost" style="width:100%" data-act="close">Not now, stay here</button>
-        <button class="small mute" style="text-decoration:underline;padding:6px" data-act="usepass" data-id="slip">Open ${esc(app)} anyway (counts as a slip)</button></div>`}` }
+  if (s.type === "bank") b = bankSheet(s);
   if (s.type === "capsetup") { const fn = CFG.url + "/functions/v1/gsd", site = location.origin + location.pathname, copy = v => ` <button class="chip" data-act="copy" data-id="${esc(v)}">Copy</button>`;
-    b = `<h2>Set up your iPhone</h2><p class="small mute" style="margin-top:4px">Two one-time Shortcuts: one saves from any app's share sheet, one puts your Now in front of Instagram, YouTube and TikTok.</p>
-    ${S.newToken ? `<div class="card soft" style="margin-top:14px"><div class="tiny">Your capture token (shown once). Both shortcuts use it.</div><code style="word-break:break-all;display:block;margin:6px 0">${esc(S.newToken)}</code><button class="btn sm" data-act="copy" data-id="${esc(S.newToken)}">Copy token</button></div>`
+    b = `<h2>Set up your iPhone</h2><p class="small mute" style="margin-top:4px">A one-time Shortcut that saves from any app's share sheet.</p>
+    ${S.newToken ? `<div class="card soft" style="margin-top:14px"><div class="tiny">Your capture token (shown once). The shortcut uses it.</div><code style="word-break:break-all;display:block;margin:6px 0">${esc(S.newToken)}</code><button class="btn sm" data-act="copy" data-id="${esc(S.newToken)}">Copy token</button></div>`
       : `<button class="btn" style="margin-top:14px" data-act="newtoken">Create a capture token</button>`}
-    <h3 class="sec">1 · Save from the share sheet</h3>
+    <h3 class="sec">Save from the share sheet</h3>
     <ol class="small steps">
       <li>Open <b>Shortcuts</b> → + → name it <b>Save to GSD</b>. Tap ⓘ → turn on <b>Show in Share Sheet</b> (URLs and Text).</li>
       <li>Add <b>List</b> with three items: <code>Now</code>, <code>Up next</code>, <code>Library</code>. Then add <b>Choose from List</b>.</li>
@@ -811,23 +835,8 @@ function sheetHtml() {
       <li>Add <b>Get Dictionary Value</b> for <code>message</code>, then <b>Show Notification</b> with it. It tells you where the save went: “Saved to Now (slot 2 of 3).”</li></ol>
     <p class="tiny" style="margin-top:8px">Don't want the menu? Skip step 2 and leave out <code>lane</code>. Saves then go to the Library, and writing <code>#now</code> or <code>#next</code> in the shared text still works.</p>
     <p class="tiny" style="margin-top:8px">Saves get a quick read to spare transcript credits. To read one fully (watch the clip, transcribe speech), add <code>read</code> = <code>Full</code> to the request, or write <code>#full</code> in the shared text.</p>
-    <h3 class="sec">2 · The scroll gate</h3>
-    <ol class="small steps">
-      <li>Sign in to GSD once in <b>Safari</b> at <code style="word-break:break-all">${esc(site)}</code> (the gate opens there).</li>
-      <li>Shortcuts → <b>Automation</b> → + → <b>App</b> → choose <b>Instagram</b> → <b>Is Opened</b> → <b>Run Immediately</b>.</li>
-      <li>Add <b>Get Contents of URL</b>:<br><code style="word-break:break-all">${esc(fn)}/gate-check?app=instagram</code>${copy(fn + "/gate-check?app=instagram")}<br>Method <b>GET</b>, the same <code>Authorization</code> header.</li>
-      <li>Add <b>Get Dictionary Value</b> for <code>open</code>. Add <b>If</b> Dictionary Value <b>is</b> <code>yes</code> → <b>Open URLs</b>:<br><code style="word-break:break-all">${esc(site)}?gate=instagram</code>${copy(site + "?gate=instagram")}</li>
-      <li>Make the same automation for <b>YouTube</b> (<code>youtube</code> in both addresses) and <b>TikTok</b> (<code>tiktok</code>).</li>
-      <li>Turn on <b>Scroll gate</b> under You → The rules.</li></ol>
-    <p class="tiny" style="margin-top:8px">While a pass is running the check says <code>no</code> and the app opens as normal. YouTube can't tell Shorts from the rest, so the gate covers the whole app.</p>
-    <h3 class="sec">3 · Optional: ring when a pass ends</h3>
-    <ol class="small steps">
-      <li>New shortcut named exactly <b>GSD Pass</b>. Add <b>Split Text</b>: Shortcut Input, separated by Spaces.</li>
-      <li><b>Get Item from List</b> → First Item → <b>Start Timer</b> for that many minutes.</li>
-      <li><b>Get Item from List</b> (from Split Text) → Last Item → <b>Open URLs</b>.</li>
-      <li>Turn on <b>Ring when a pass ends</b> under You → The rules.</li></ol>
     ${S.tokens.length ? `<div class="sec"><h3>Tokens</h3><div class="stack" style="margin-top:8px;gap:8px">${S.tokens.map(t => `<div class="row small" style="justify-content:space-between"><span>${esc(t.name)} · created ${ago(t.created_at)}${t.last_used_at ? " · used " + ago(t.last_used_at) : ""}</span><button class="chip" data-act="revoke" data-id="${t.id}">Revoke</button></div>`).join("")}</div></div>` : ""}` }
-  return `<div class="overlay" data-act="backdrop" data-type="${s.type}"><div class="sheet${s.type === "gate" ? " gate" : ""}" role="dialog" aria-modal="true"><div class="grab"></div><button class="x" data-act="close" aria-label="Close">✕</button>${b}</div></div>`;
+  return `<div class="overlay" data-act="backdrop" data-type="${s.type}"><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div><button class="x" data-act="close" aria-label="Close">✕</button>${b}</div></div>`;
 }
 /* ---------- item view: ambient colour, floating media card, liquid-glass sheet ---------- */
 const IC = {
@@ -1248,7 +1257,7 @@ function kidBody(sb_) {
     ${meta ? `<p class="iv-meta">${esc(meta)}</p>` : ""}
     ${done ? "" : `<div class="iv-lane" role="group" aria-label="Where this lives">${[["now", "⚡ Now"], ["next", "⏭ Up next"], ["", "🗂️ With its save"]].map(([kk, n]) => `<button class="iv-seg${(a.lane || "") === kk ? " on" : ""}" data-act="kidlane" data-id="${a.id}|${kk}" aria-pressed="${(a.lane || "") === kk}">${n}</button>`).join("")}</div>`}
     <div class="kid-go">${link && !done ? `<a class="kid-play lgb" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${IC.play}${esc(study ? cap1(w[0]) + " now" : a.link_label || "Open it")} ↗</a>` : ""}
-      ${done ? "" : a.lane === "now" ? `<button class="kid-done green lgb" data-act="finish" data-id="${a.id}">✓ Done · earns ${passMin()} min</button>` : `<button class="kid-done lgb" data-act="finish" data-id="${a.id}">✓ ${esc(study ? w[1] : "I did it")}</button>`}</div>
+      ${done ? "" : a.lane === "now" ? `<button class="kid-done green lgb" data-act="finish" data-id="${a.id}">✓ Done · earns a done 🎟️</button>` : `<button class="kid-done lgb" data-act="finish" data-id="${a.id}">✓ ${esc(study ? w[1] : "I did it")}</button>`}</div>
     ${done ? `<div class="iv-done"><b>✓ ${esc(study ? w[1].replace(/^I /, "") : "Done")}</b><span>${ago(a.done_at)}</span>${a.reflection && !a.reflection.startsWith("dismissed:") ? `<p>${esc(a.reflection)}</p>` : ""}</div>` : ""}
     ${sb_.about ? `<p class="iv-sum">${esc(sb_.about)}</p>` : ""}${sb_.r?.note ? `<p class="iv-meta">${esc(sb_.r.note)}</p>` : ""}
     ${!study && a.why && a.why !== sb_.about ? `<p class="iv-sum">${esc(a.why)}</p>` : ""}
@@ -1261,7 +1270,7 @@ function kidBody(sb_) {
 function ivLane(it) {
   const cur = it.lane || "", gone = it.status === "let_go";
   return `<div class="iv-lane" role="group" aria-label="Where this save lives">${[["now", "⚡ Now"], ["next", "⏭ Up next"], ["", "📚 Library"]].map(([k, n]) => `<button class="iv-seg${!gone && cur === k ? " on" : ""}" data-act="ivlane" data-id="${it.id}|${k}" aria-pressed="${!gone && cur === k}">${n}</button>`).join("")}</div>
-    ${it.lane === "now" ? `<button class="iv-finish lgb" data-act="finish" data-id="${it.id}">✓ Done · earns ${passMin()} min</button>` : !pending(it) ? `<button class="iv-addnote lgb" style="margin-top:10px" data-act="finish" data-id="${it.id}">✓ ${esc(markOf(it))}${it.done_at ? " again" : ""}</button>` : ""}
+    ${it.lane === "now" ? `<button class="iv-finish lgb" data-act="finish" data-id="${it.id}">✓ Done · earns a done 🎟️</button>` : !pending(it) ? `<button class="iv-addnote lgb" style="margin-top:10px" data-act="finish" data-id="${it.id}">✓ ${esc(markOf(it))}${it.done_at ? " again" : ""}</button>` : ""}
     ${it.done_at ? `<div class="iv-done"><b>${it.rating ? RATE[it.rating][0] + " " + RATE[it.rating][1] : "✓ " + esc(doneVerb(it))}</b><span>${esc(doneVerb(it))} ${ago(it.done_at)}${it.done_count > 1 ? ` · ${it.done_count} times` : ""}</span>${it.done_note ? `<p>${esc(it.done_note)}</p>` : ""}</div>` : ""}`;
 }
 function ivBody(it) {
@@ -1627,7 +1636,7 @@ const H = {
     let extra = "";
     if (s.wis && text && await api.saveWisdom(text, it.title)) extra = " · saved to Wisdom";
     await api.loadFocus();
-    if (inNow) { const got = banked().length > before ? banked()[0].minutes : 0; render(); openSheet({ type: "earned", got, back: s.back }) }
+    if (inNow) { const got = banked().length > before; render(); openSheet({ type: "earned", got, full: !got, back: s.back }) }
     else { S.sheet = s.back?.type === "item" ? s.back : null; refresh(); toast(`✓ ${doneVerb(it)}${extra}`) }
   },
   // Finishing a single action. When it was the last open one of its save, offer to mark the save done too.
@@ -1641,28 +1650,17 @@ const H = {
     if (s.wis && text && await api.saveWisdom(text, a.title)) extra = " · saved to Wisdom";
     await api.loadFocus();
     const last = it && !it.done_at && !itemActs(it.id).some(x => x.status !== "done") ? it.id : null;
-    if (inNow || last) { const got = inNow && banked().length > before ? banked()[0].minutes : 0; render(); openSheet({ type: "earned", got, save: last, back: s.back }) }
+    if (inNow || last) { const got = inNow && banked().length > before; render(); openSheet({ type: "earned", got, full: inNow && !got, save: last, back: s.back }) }
     else { S.sheet = s.back?.type === "item" ? s.back : null; refresh(); toast("✓ Done" + extra) }
   },
-  togate() { openSheet(S.sheet.back) },
-  /* ---- passes and the gate ---- */
-  async usepass(mode) {
-    const app = S.sheet?.app || "", { data, error } = await sb.rpc("use_pass", { p_mode: mode, p_app: app });
-    if (error) return toast(/no_pass/.test(error.message) ? "No pass banked. Finish something in Now first." : /now_not_empty/.test(error.message) ? "Hunting is for when Now is clear." : "Couldn't start it");
-    await api.loadFocus(); S.sheet = null; refresh();
-    toast(mode === "slip" ? "Logged as a slip. Go easy on yourself." : mode === "hunt" ? `🔎 ${data.minutes} minutes. Find what's next.` : `⏱ ${data.minutes} minutes. Enjoy them.`);
-    H.gogo(app, data.minutes);
+  /* ---- dones ---- */
+  bank() { openSheet({ type: "bank" }) },
+  async spend() {
+    const { data, error } = await sb.rpc("spend_done", { p_app: "instagram" });
+    if (error) return toast(/no_done/.test(error.message) ? "No dones in the bank. Finish something in Now first." : "Couldn't use it");
+    await api.loadFocus(); if (S.sheet?.type === "bank") S.sheet.used = data.id; refresh();
+    toast(`🎟️ Enjoy Instagram · ${bankWord(banked().length)} left`, async () => { await sb.rpc("unspend_done", { p_id: data.id }); await api.loadFocus(); if (S.sheet?.type === "bank") S.sheet.used = null; refresh() });
   },
-  gogo(app, mins) {
-    app = typeof app === "string" ? app : S.sheet?.app || "";
-    const links = { instagram: "instagram://", youtube: "youtube://", x: "twitter://", twitter: "twitter://", reddit: "reddit://", tiktok: "https://www.tiktok.com/", facebook: "fb://" }, url = links[app];
-    if (S.sheet?.type === "gate") { S.sheet = null; refresh() }
-    if (!url) return;
-    const ap = activePass(), left = typeof mins === "number" ? mins : ap ? minsLeft(ap) : 0;
-    location.href = passTimer() && left ? `shortcuts://run-shortcut?name=${encodeURIComponent("GSD Pass")}&input=text&text=${encodeURIComponent(left + " " + url)}` : url;
-  },
-  async endpass() { await sb.rpc("end_pass"); await api.loadFocus(); render(); toast("Pass ended. Back to it.") },
-  passtimer() { const on = !passTimer(); try { localStorage.setItem("gsd_passtimer", on ? "1" : "0") } catch {} render(); if (on) toast("Make the GSD Pass shortcut once: You → Set up the iPhone") },
   rules() { openSheet({ type: "rules" }) },
   /* ---- library ---- */
   triage() { openSheet({ type: "triage" }) },
@@ -1698,7 +1696,6 @@ const H = {
     await api.lane(id, it.lane || null, { plan_action_id: a.id }); S.sheet = { type: "item", id }; refresh(); toast("📌 That's the plan") },
   /* ---- you ---- */
   async interest(id) { const cur = S.profile.interests || []; await api.profile({ interests: cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id], onboarded_at: S.profile.onboarded_at || now() }); render() },
-  async commit() { const on = S.profile.commitment === "none"; await api.profile({ commitment: on ? "action_first" : "none" }); render(); toast(on ? "Gate on. It works once the iPhone automation is set up." : "Gate off") },
   async watch() { await api.profile({ watch_video: S.profile.watch_video === false }); render() },
   async fullread() { await api.profile({ full_read: !S.profile.full_read }); render(); if (S.profile.full_read) toast("Every save now gets a full read: about 5–12 credits a reel") },
   async autorem() { await api.profile({ auto_remember: !S.profile.auto_remember }); render() },
@@ -1836,7 +1833,7 @@ document.addEventListener("input", e => {
 document.addEventListener("change", async e => {
   const t = e.target;
   if (t.id === "img" && t.files[0]) { try { const b64 = await fileToJpeg(t.files[0]); saveThing({ image_base64: b64, note: $("#sn")?.value.trim() || "", folder: $("#sf")?.value || "", lane: S.sheet?.lane || "library" }) } catch { toast("Couldn't read that image") } }
-  if (t.dataset.save) { const k = t.dataset.save, num = ["daily_minutes", "weekly_goal", "pass_minutes", "pass_cap"].includes(k);
+  if (t.dataset.save) { const k = t.dataset.save, num = ["daily_minutes", "weekly_goal"].includes(k);
     api.profile({ [k]: num ? Number(t.value) : t.value.trim(), onboarded_at: S.profile.onboarded_at || now() }).then(() => { toast("Saved"); if (num) render() }) }
   if (t.dataset.note) api.upd("items", t.dataset.note, { note: t.value.trim() }).then(() => toast("Note saved")).catch(() => {});
   // Where you left off. No redraw here: this fires on blur, often from a tap on something else.
@@ -1850,18 +1847,18 @@ document.addEventListener("keydown", e => {
 });
 document.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing && ["fnew", "mnew"].includes(e.target.id)) { e.preventDefault(); e.target.id === "fnew" ? H.fadd() : H.movenew() } });
 document.addEventListener("keydown", e => { if (e.key !== "Escape" || !S.sheet) return; if (S.sheet.menu) { S.sheet.menu = false; renderSheet(); $(".iv-tools .iv-ic")?.focus() } else H.close() });
-// Coming back to the app after a while: reload quietly, so saves from the share sheet and passes spent at the gate show up.
+// Coming back to the app after a while: reload quietly, so saves from the share sheet show up.
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", async () => {
   if (document.hidden) { hiddenAt = Date.now(); return }
   if (S.screen !== "app") return;
-  if (hiddenAt && Date.now() - hiddenAt > 30000 && (!S.sheet || ["item", "gate", "earned", "rules"].includes(S.sheet.type))) { try { await api.load(); refresh() } catch {} }
+  if (hiddenAt && Date.now() - hiddenAt > 30000 && (!S.sheet || ["item", "earned", "rules", "bank"].includes(S.sheet.type))) { try { await api.load(); refresh() } catch {} }
   poll();
 });
 
 /* ---------- boot ---------- */
 const params = new URLSearchParams(location.search);
-const incoming = { save: [params.get("url"), params.get("text"), params.get("save")].filter(Boolean).join(" ") || (params.get("title") && !params.get("url") ? params.get("title") : ""), gate: params.get("gate") };
+const incoming = { save: [params.get("url"), params.get("text"), params.get("save")].filter(Boolean).join(" ") || (params.get("title") && !params.get("url") ? params.get("title") : "") };
 try { if (location.search || history.state?.gsdSheet) history.replaceState(null, "", location.pathname) } catch {} // a reload with a sheet open leaves its history entry behind
 async function start() {
   try { await api.load() } catch (e) { S.screen = "error"; S.error = e.message || String(e); return render() }
@@ -1869,14 +1866,10 @@ async function start() {
   if (!S.profile) { S.screen = "error"; S.error = "Your profile wasn't created. Sign out and try again."; return render() }
   S.screen = "app"; S.tab = !S.profile.onboarded_at && !S.items.length ? "profile" : "now";
   let seen = true; try { seen = localStorage.getItem("gsd_rules") === "1"; localStorage.setItem("gsd_rules", "1") } catch {}
-  if (incoming.gate) S.sheet = { type: "gate", app: incoming.gate.toLowerCase() };
-  else if (!seen) S.sheet = { type: "rules" };
+  if (!seen) S.sheet = { type: "rules" };
   refresh(); poll();
   if (incoming.save) { const v = incoming.save; incoming.save = ""; saveThing({ text: v, via: "share_target" }) }
 }
-// The pass countdown on Now; when a pass runs out, the page catches up.
-let hadPass = false;
-setInterval(() => { if (S.screen !== "app") return; const ap = activePass(); document.querySelectorAll("[data-left]").forEach(el => { el.textContent = ap ? minsLeft(ap) : 0 }); if (hadPass && !ap) { render(); if (S.sheet?.type === "gate") renderSheet() } hadPass = !!ap }, 15000);
 async function boot() {
   if (!window.supabase) { $("#app").innerHTML = `<div class="center"><div class="auth"><h2>Couldn't load</h2><p class="mute" style="margin-top:8px">Check your connection and reload.</p></div></div>`; return }
   sb = window.supabase.createClient(CFG.url, CFG.key);
