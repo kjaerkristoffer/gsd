@@ -279,7 +279,13 @@ const badge = it => { const n = S.actions.filter(a => a.item_id === it.id && a.l
 // A thumbnail for a save, or for a single action (its save's picture, with what it is in the corner).
 const thumbX = (x, cls) => { if (!isAct(x)) return thumb(x, cls); const it = item(x.item_id), u = it ? thumbUrl(it) : "";
   return `<div class="${cls}">${actEm(x)}${u ? `<img src="${esc(u)}" alt="" loading="lazy" onerror="this.remove()"><span class="th-em" aria-hidden="true">${actEm(x)}</span>` : ""}</div>` };
-const tile = it => { const f = folderOf(it); return `<button class="tile" data-act="open" data-id="${it.id}">${thumb(it, "thumb", badge(it))}<div class="tx"><div class="t">${pending(it) ? '<span class="spin"></span> Reading…' : esc(it.title || it.url || "Untitled")}</div><div class="tiny">${f.emoji} ${esc(f.name)} · ${ago(it.created_at)}</div></div></button>` };
+// To do: a save you haven't finished (Wisdom notes aren't things to do). In motion: it, or one of its actions, sits in Now or Up next.
+const isOpen = i => !i.done_at && !isWis(i);
+const inMotion = i => !!i.lane || S.actions.some(a => a.item_id === i.id && a.lane);
+// quick: one tap puts the save in Now or Up next, straight from the grid.
+const tile = (it, quick) => { const f = folderOf(it), name = it.title || it.url || "Untitled";
+  const t = `<button class="tile${it.done_at ? " done" : ""}" data-act="open" data-id="${it.id}">${thumb(it, "thumb", badge(it))}<div class="tx"><div class="t">${pending(it) ? '<span class="spin"></span> Reading…' : esc(name)}</div><div class="tiny">${f.emoji} ${esc(f.name)} · ${ago(it.created_at)}</div></div></button>`;
+  return quick === true && !inMotion(it) && !pending(it) ? `<div class="tile-o">${t}<div class="tq"><button data-act="pull" data-id="${it.id}" aria-label="Put ${esc(name)} in Now" title="Now">⚡</button><button data-act="tonext" data-id="${it.id}" aria-label="Put ${esc(name)} in Up next" title="Up next">⏭</button></div></div>` : t };
 // One idea inside its save. The plan is the one that counts: finishing the save finishes it.
 function actRow(a, it) {
   const m = MODE[a.mode] || MODE.grow, isPlan = planOf(it)?.id === a.id, link = safeUrl(a.link), saveNow = it.lane === "now";
@@ -473,9 +479,9 @@ function gfFolders() {
   const used = {}, art = {};
   for (const k of list.map(x => x.f.id).sort()) { const s = Math.floor(hash("gf:" + k) * GF_PRESETS.length);
     const p = [...GF_PRESETS.keys()].map(d => GF_PRESETS[(s + d) % GF_PRESETS.length]).reduce((b, p) => (used[p] || 0) < (used[b] || 0) ? p : b); used[p] = (used[p] || 0) + 1; art[k] = p }
-  return list.map(({ f, items }) => { const done = items.filter(i => i.done_at).length;
+  return list.map(({ f, items }) => { const open = items.filter(isOpen).length;
     return { key: f.id, art: art[f.id], name: f.name, label: fLabel(f),
-      meta: items.length ? `${items.length} save${items.length === 1 ? "" : "s"}${done ? ` · ${done} done` : ""}` : "Empty",
+      meta: items.length ? `${items.length} save${items.length === 1 ? "" : "s"} · ${open ? `${open} to do` : "all done"}` : "Empty",
       items: items.sort((a, b) => new Date(b.created_at) - new Date(a.created_at)) } });
 }
 function gfSheet(it, v, n) {
@@ -541,7 +547,7 @@ function libList() {
   const q = S.q.toLowerCase().trim(), f = S.fid && fById(S.fid);
   if (S.lib === "folders" && !f && !q) { const fs = gfFolders();
     return fs.length ? `<div class="folders">${fs.map(gfFolder).join("")}</div>` : `<div class="card soft"><p class="mute">No folders yet. Tap ✏️ Folders to add your first one.</p></div>` }
-  let l = S.lib === "latest" ? [...live()].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)) : S.lib === "wisdom" ? live().filter(isWis) : S.lib === "inbox" ? S.items.filter(i => i.status === "inbox" && !i.lane) : S.lib === "let_go" ? S.items.filter(i => i.status === "let_go")
+  let l = S.lib === "todo" ? live().filter(isOpen).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)) : S.lib === "latest" ? [...live()].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)) : S.lib === "wisdom" ? live().filter(isWis) : S.lib === "inbox" ? S.items.filter(i => i.status === "inbox" && !i.lane) : S.lib === "let_go" ? S.items.filter(i => i.status === "let_go")
     : S.lib === "done" ? live().filter(i => i.done_at).sort((a, b) => new Date(b.done_at) - new Date(a.done_at)) : live();
   if (f) {
     l = inFolder(f, l);
@@ -553,17 +559,23 @@ function libList() {
     : S.lib === "wisdom" ? "No wisdom yet. Star ☆ a note in any notebook, or when you finish something, write what stuck with you and tap 💎 Also save the note to Wisdom."
     : f && S.shelfTab === "done" ? `Nothing in ${esc(f.done_label)} yet. Finish something from ${esc(f.name)} and rate it, and it lands here, best first.`
     : f && !inFolder(f).length ? "Nothing here yet. New saves that fit land here on their own, and you can move any save here from its page."
-    : f && S.shelfTab === "todo" ? `Nothing open in ${esc(f.name)}. 🎉` : "Nothing here.";
+    : f && S.shelfTab === "todo" ? `Nothing open in ${esc(f.name)}. 🎉` : S.lib === "todo" ? "Nothing left to do. Everything you saved is done or let go. 🎉" : "Nothing here.";
+  // To do, in three piles: what's already moving, what's fresh, and what's been waiting (with how long).
+  if (S.lib === "todo" && !f && l.length) { const wk = Date.now() - 7 * 864e5, idle = l.filter(i => !inMotion(i));
+    return [["⚡ On the go", "In Now or Up next", l.filter(inMotion)], ["🆕 This week", "Saved in the last 7 days", idle.filter(i => new Date(i.created_at) >= wk)],
+      ["⏳ Still waiting", "Older saves, newest first. Give one a slot, or let it go.", idle.filter(i => new Date(i.created_at) < wk)]].filter(g => g[2].length)
+      .map(([h, sub, xs]) => `<section class="lib-grp"><div class="lib-gh"><h2>${h}</h2><span class="lib-n">${xs.length}</span></div><p class="tiny">${sub}</p><div class="grid">${xs.map(i => tile(i, true)).join("")}</div></section>`).join("") }
   const stars = S.lib === "wisdom" && !f ? S.highlights.filter(h => h.starred && item(h.item_id) && (!q || h.text.toLowerCase().includes(q))) : [];
   const starHtml = stars.length ? `<div class="wis-hl">${stars.map(h => { const sj = subjOfHl(h), [em] = HK[h.kind] || HK.insight;
     return `<button class="card wh k-${h.kind}" data-act="${h.action_id ? "openact" : "open"}" data-id="${h.action_id || h.item_id}"><p><span aria-hidden="true">${em}</span> ${esc(h.text)}</p><span class="tiny">${RES[sj.type] || KIND[sj.it.kind] || "✨"} ${esc(sj.title)}${h.at ? ` · ${esc(h.at)}` : ""}</span></button>` }).join("")}</div>` : "";
-  return starHtml + (l.length ? `<div class="grid"${starHtml ? ' style="margin-top:14px"' : ""}>${l.map(tile).join("")}</div>` : starHtml ? "" : `<p class="mute" style="padding:30px 0;text-align:center">${empty}</p>`);
+  const fade = S.lib !== "done" && !(f && S.shelfTab === "done"); // done saves step back wherever they mix with open ones
+  return starHtml + (l.length ? `<div class="grid${fade ? " fade-done" : ""}"${starHtml ? ' style="margin-top:14px"' : ""}>${l.map(tile).join("")}</div>` : starHtml ? "" : `<p class="mute" style="padding:30px 0;text-align:center">${empty}</p>`);
 }
 function vLibrary() {
   const f = S.fid && fById(S.fid), all = f ? inFolder(f) : [], nDone = all.filter(i => i.done_at).length, nTodo = all.length - nDone;
   return `<div class="lib-hd"><h1>Library</h1><button class="chip" data-act="folders">✏️ Folders</button></div>
   <div class="sec"><input class="field search" id="q" type="search" placeholder="Search your saves" value="${esc(S.q)}" aria-label="Search your saves"></div>
-  <div class="scroll" style="margin-top:12px">${[["folders", "📁 Folders"], ["all", "All"], ["latest", "🕒 Latest"], ["done", "✓ Done"], ["wisdom", "💎 Wisdom"], ["inbox", "📥 Inbox"], ["let_go", "Let go"]].map(([k, t]) => `<button class="chip ${S.lib === k && !f ? "on" : ""}" data-act="lib" data-id="${k}">${t}</button>`).join("")}</div>
+  <div class="scroll" style="margin-top:12px">${[["folders", "📁 Folders"], ["todo", `🎯 To do <span class="lib-n">${live().filter(isOpen).length}</span>`], ["all", "All"], ["latest", "🕒 Latest"], ["done", "✓ Done"], ["wisdom", "💎 Wisdom"], ["inbox", "📥 Inbox"], ["let_go", "Let go"]].map(([k, t]) => `<button class="chip ${S.lib === k && !f ? "on" : ""}" data-act="lib" data-id="${k}">${t}</button>`).join("")}</div>
   ${f ? `<div class="crumb sec"><button class="chip" data-act="lib" data-id="folders" aria-label="Back to folders">←</button><h2>${esc(fLabel(f))}</h2><span class="small mute">${all.length} save${all.length === 1 ? "" : "s"}</span>${f.id !== "none" ? `<button class="chip" data-act="fedit" data-id="${f.id}" aria-label="Edit ${esc(f.name)}" title="Edit folder">✏️</button>` : ""}</div>
     <div class="scroll" style="margin-top:12px" role="tablist" aria-label="Filter ${esc(f.name)}">${[["todo", `${esc(f.todo_label)} (${nTodo})`], ["done", `${/tested/i.test(f.done_label) ? "⭐" : "✓"} ${esc(f.done_label)} (${nDone})`], ["all", `All (${all.length})`]].map(([k, t]) => `<button role="tab" aria-selected="${S.shelfTab === k}" class="chip ${S.shelfTab === k ? "on" : ""}" data-act="shtab" data-id="${k}">${t}</button>`).join("")}</div>
     ${f.about ? `<p class="tiny" style="margin-top:8px">${esc(f.about)}</p>` : ""}` : ""}
